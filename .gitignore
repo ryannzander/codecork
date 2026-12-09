@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.next/
+*.vsix
+*.tsbuildinfo
+next-env.d.ts
+.vscode-test/
+test/e2e/last-run.png
+examples/next-app/.vscode/
+examples/next-app/AGENTS.md

@@ -1,0 +1,164 @@
+{
+  "name": "codecork",
+  "displayName": "CodeCork",
+  "description": "Circle anything in a live Next.js preview, say the change, and watch Claude type it.",
+  "version": "0.1.0",
+  "publisher": "ryannzander",
+  "private": true,
+  "license": "UNLICENSED",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ryannzander/codecork"
+  },
+  "engines": {
+    "vscode": "^1.96.0",
+    "node": ">=20"
+  },
+  "categories": [
+    "Other"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "workspaceContains:next.config.js",
+    "workspaceContains:next.config.mjs",
+    "workspaceContains:next.config.ts",
+    "workspaceContains:next.config.cjs",
+    "workspaceContains:next.config.mts",
+    "workspaceContains:*/*/next.config.*",
+    "workspaceContains:*/next.config.*"
+  ],
+  "scripts": {
+    "build": "node esbuild.mjs",
+    "watch": "node esbuild.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:e2e": "node test/e2e/run.mjs",
+    "package": "npm run build -- --production && vsce package --no-dependencies"
+  },
+  "devDependencies": {
+    "@babel/parser": "^7.26.0",
+    "@types/node": "^22.0.0",
+    "@types/vscode": "~1.96.0",
+    "@types/ws": "^8.5.0",
+    "@vscode/vsce": "^3.2.0",
+    "esbuild": "^0.25.0",
+    "magic-string": "^0.30.0",
+    "modern-screenshot": "^4.6.0",
+    "typescript": "^5.7.0",
+    "vitest": "^3.0.0",
+    "ws": "^8.18.0"
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "codecork.openPreview",
+        "title": "Open Preview",
+        "category": "CodeCork",
+        "icon": "$(browser)"
+      },
+      {
+        "command": "codecork.undoLastTask",
+        "title": "Undo Last Claude Change",
+        "category": "CodeCork"
+      },
+      {
+        "command": "codecork.restartDevServer",
+        "title": "Restart Dev Server",
+        "category": "CodeCork"
+      },
+      {
+        "command": "codecork.restartClaude",
+        "title": "Restart Claude Processes",
+        "category": "CodeCork"
+      },
+      {
+        "command": "codecork.applyLeanLayout",
+        "title": "Apply Lean Layout",
+        "category": "CodeCork"
+      },
+      {
+        "command": "codecork.restoreLayout",
+        "title": "Restore Layout",
+        "category": "CodeCork"
+      },
+      {
+        "command": "codecork.showLog",
+        "title": "Show Log",
+        "category": "CodeCork"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "codecork.openPreview",
+        "key": "ctrl+alt+p",
+        "mac": "cmd+alt+p"
+      },
+      {
+        "command": "codecork.undoLastTask",
+        "key": "ctrl+alt+z",
+        "mac": "cmd+alt+z"
+      }
+    ],
+    "configuration": {
+      "title": "CodeCork",
+      "properties": {
+        "codecork.devServerUrl": {
+          "type": "string",
+          "default": "http://localhost:3000",
+          "description": "Where `next dev` listens. The preview proxies this address."
+        },
+        "codecork.lassoModifier": {
+          "type": "string",
+          "enum": [
+            "alt",
+            "ctrl",
+            "meta",
+            "shift"
+          ],
+          "default": "alt",
+          "description": "Key to hold while circling something in the preview. Alt is Option on macOS."
+        },
+        "codecork.models.quick": {
+          "type": "string",
+          "default": "haiku",
+          "description": "Model for quick tweaks (Enter)."
+        },
+        "codecork.models.full": {
+          "type": "string",
+          "default": "sonnet",
+          "description": "Model for full tasks (Cmd/Ctrl+Enter)."
+        },
+        "codecork.claudePath": {
+          "type": "string",
+          "default": "claude",
+          "description": "Path to the Claude Code CLI. It must already be logged in."
+        },
+        "codecork.quick.screenshot": {
+          "type": "boolean",
+          "default": false,
+          "description": "Attach a screenshot of the circled element to quick tweaks. More context, slower."
+        },
+        "codecork.stamping.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Add source-location stamps to JSX in `next dev` started from VS Code terminals."
+        },
+        "codecork.leanLayout": {
+          "type": "string",
+          "enum": [
+            "workspace",
+            "user",
+            "off"
+          ],
+          "default": "workspace",
+          "description": "Hide the activity bar, minimap, breadcrumbs and command center, once, in this workspace or everywhere."
+        },
+        "codecork.preview.openOnStartup": {
+          "type": "boolean",
+          "default": false,
+          "description": "Open the preview when a Next.js project opens."
+        }
+      }
+    }
+  }
+}

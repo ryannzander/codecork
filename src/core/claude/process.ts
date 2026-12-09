@@ -1,0 +1,178 @@
+/**
+ * One headless Claude Code process, spoken to in stream-json on stdin/stdout.
+ * It runs on whatever login the installed `claude` CLI has (the Pro/Max
+ * subscription); no API key is read or passed.
+ */
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { EventEmitter } from "node:events";
+import * as fs from "node:fs";
+import * as path from "node:path";
+
+export interface ClaudeOptions {
+  /** Executable, default `claude`. */
+  command?: string;
+  cwd: string;
+  model: string;
+  /** Directory for the prompt and config files handed to the CLI. */
+  scratch: string;
+  /** Replaces Claude Code's system prompt (quick path: small and fast). */
+  systemPrompt?: string;
+  /** Added to Claude Code's own system prompt (full path). */
+  appendSystemPrompt?: string;
+  /** Built-in tools to expose: "" for none, or e.g. "Read,Grep,Glob". */
+  tools: string;
+  allowedTools?: string[];
+  /** MCP servers; only these are loaded. */
+  mcp?: Record<string, { type: "http"; url: string; headers?: Record<string, string> }>;
+  /** Which settings files the CLI reads: "" for none, "project" for CLAUDE.md and project settings. */
+  settingSources?: string;
+  effort?: "low" | "medium" | "high";
+  /** Drop ANTHROPIC_API_KEY so the subscription login is used. */
+  subscriptionOnly?: boolean;
+  env?: NodeJS.ProcessEnv;
+}
+
+export type ContentBlock =
+  | { type: "text"; text: string }
+  | { type: "image"; source: { type: "base64"; media_type: string; data: string } };
+
+/** The subset of stream-json output this extension reads. */
+export interface ClaudeMessage {
+  type: string;
+  subtype?: string;
+  is_error?: boolean;
+  result?: string;
+  duration_api_ms?: number;
+  total_cost_usd?: number;
+  message?: { content?: AssistantBlock[] };
+  [key: string]: unknown;
+}
+
+export type AssistantBlock =
+  | { type: "text"; text: string }
+  | { type: "thinking"; thinking: string }
+  | { type: "tool_use"; id: string; name: string; input: Record<string, unknown> };
+
+interface Events {
+  message: [msg: ClaudeMessage];
+  exit: [code: number | null, stderr: string];
+}
+
+let seq = 0;
+
+export class ClaudeProcess extends EventEmitter<Events> {
+  readonly id = ++seq;
+  readonly startedAt = Date.now();
+  private readonly child: ChildProcessWithoutNullStreams;
+  private buffer = "";
+  private stderr = "";
+  private files: string[] = [];
+  exited = false;
+  /** Resolves when the CLI has booted and is waiting for input. */
+  readonly ready: Promise<void>;
+
+  constructor(readonly opts: ClaudeOptions) {
+    super();
+    const args = this.args();
+    const env = { ...process.env, ...opts.env };
+    if (opts.subscriptionOnly !== false) {
+      delete env.ANTHROPIC_API_KEY;
+      delete env.ANTHROPIC_AUTH_TOKEN;
+    }
+    // npm installs `claude.cmd` on Windows, which only a shell can launch. Every
+    // argument here is a plain token or a file path, so shell quoting is safe.
+    this.child = spawn(opts.command ?? "claude", args, {
+      cwd: opts.cwd,
+      env,
+      shell: process.platform === "win32",
+      windowsHide: true,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+
+    this.ready = new Promise((resolve, reject) => {
+      const onFirst = (): void => {
+        this.child.stdout.off("data", onFirst);
+        resolve();
+      };
+      this.child.stdout.on("data", onFirst);
+      this.child.once("error", reject);
+      this.child.once("exit", () => reject(new Error(`claude exited before it was ready: ${this.stderr.trim().slice(-400)}`)));
+    });
+    this.ready.catch(() => undefined);
+
+    this.child.stdout.setEncoding("utf8");
+    this.child.stdout.on("data", (chunk: string) => this.onData(chunk));
+    this.child.stderr.setEncoding("utf8");
+    this.child.stderr.on("data", (chunk: string) => {
+      this.stderr = (this.stderr + chunk).slice(-4000);
+    });
+    this.child.on("error", (err) => {
+      this.stderr += String(err);
+      this.finish(null);
+    });
+    this.child.on("exit", (code) => this.finish(code));
+    this.child.stdin.on("error", () => undefined);
+  }
+
+  private args(): string[] {
+    const o = this.opts;
+    const file = (name: string, content: string): string => {
+      const p = path.join(o.scratch, `${process.pid}-${this.id}-${name}`);
+      fs.mkdirSync(o.scratch, { recursive: true });
+      fs.writeFileSync(p, content);
+      this.files.push(p);
+      return p;
+    };
+    const args = [
+      "-p",
+      "--input-format", "stream-json",
+      "--output-format", "stream-json",
+      "--verbose",
+      "--model", o.model,
+      "--no-session-persistence",
+      "--disable-slash-commands",
+      "--strict-mcp-config",
+      "--setting-sources", o.settingSources ?? "",
+      "--tools", o.tools,
+    ];
+    if (o.systemPrompt !== undefined) args.push("--system-prompt-file", file("system.txt", o.systemPrompt));
+    if (o.appendSystemPrompt !== undefined) args.push("--append-system-prompt-file", file("append.txt", o.appendSystemPrompt));
+    if (o.mcp) args.push("--mcp-config", file("mcp.json", JSON.stringify({ mcpServers: o.mcp })));
+    if (o.allowedTools?.length) args.push("--allowedTools", o.allowedTools.join(","));
+    if (o.effort) args.push("--effort", o.effort);
+    // On Windows an empty argument vanishes under shell quoting; spell it out.
+    return process.platform === "win32" ? args.map((a) => (a === "" ? '""' : /\s/.test(a) ? `"${a}"` : a)) : args;
+  }
+
+  send(content: ContentBlock[]): void {
+    if (this.exited) throw new Error("claude process has exited");
+    this.child.stdin.write(`${JSON.stringify({ type: "user", message: { role: "user", content } })}\n`);
+  }
+
+  kill(): void {
+    if (this.exited) return;
+    this.child.stdin.end();
+    this.child.kill();
+  }
+
+  private onData(chunk: string): void {
+    this.buffer += chunk;
+    for (let nl = this.buffer.indexOf("\n"); nl >= 0; nl = this.buffer.indexOf("\n")) {
+      const line = this.buffer.slice(0, nl).trim();
+      this.buffer = this.buffer.slice(nl + 1);
+      if (!line) continue;
+      try {
+        this.emit("message", JSON.parse(line) as ClaudeMessage);
+      } catch {
+        // Not JSON: a stray log line. Ignore it.
+      }
+    }
+  }
+
+  private finish(code: number | null): void {
+    if (this.exited) return;
+    this.exited = true;
+    for (const f of this.files) fs.rm(f, { force: true }, () => undefined);
+    this.emit("exit", code, this.stderr);
+  }
+}
