@@ -1,0 +1,88 @@
+#!/usr/bin/env node
+/**
+ * Stands in for the Claude Code CLI in tests: speaks stream-json on
+ * stdin/stdout and, on the full path, calls the MCP editor tools over HTTP
+ * exactly as the real CLI would. The "model" is a few canned behaviours
+ * selected by a FAKE:<name> marker in the prompt.
+ */
+const fs = require("node:fs");
+const readline = require("node:readline");
+
+const args = process.argv.slice(2);
+const flag = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
+const mcpFile = flag("--mcp-config");
+const mcpUrl = mcpFile ? Object.values(JSON.parse(fs.readFileSync(mcpFile, "utf8")).mcpServers)[0].url : null;
+const out = (obj) => process.stdout.write(JSON.stringify(obj) + "\n");
+const say = (text) => out({ type: "assistant", message: { content: [{ type: "text", text }] } });
+const done = (result, is_error = false) => out({ type: "result", subtype: is_error ? "error" : "success", is_error, result });
+
+let rpcId = 0;
+async function rpc(method, params) {
+  const res = await fetch(mcpUrl, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: ++rpcId, method, params }) });
+  return (await res.json()).result;
+}
+const call = async (name, a) => {
+  const r = await rpc("tools/call", { name, arguments: a });
+  return { text: r.content[0].text, isError: r.isError };
+};
+
+const edit = (path, old, neu) => `<edit path="${path}">\n<old>${old}</old>\n<new>${neu}</new>\n</edit>`;
+const H1 = `className="text-4xl font-bold"`;
+let turn = 0;
+let first = "none";
+
+async function onUser(text) {
+  turn++;
+  let kind = /FAKE:([\w-]+)/.exec(text)?.[1] ?? "retry";
+  if (turn === 1) first = kind;
+  // A model that keeps making the same mistake.
+  if (kind === "retry" && first === "always-broken") kind = first;
+
+  if (mcpUrl) {
+    await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fake", version: "0" } });
+    const tools = (await rpc("tools/list", {})).tools.map((t) => t.name);
+    const log = [`tools:${tools.join(",")}`];
+    if (kind === "full-broken-then-fixed") {
+      log.push((await call("edit", { path: "app/page.tsx", old_text: "</h1>", new_text: "" })).text);
+      log.push((await call("edit", { path: "app/page.tsx", old_text: "Edit what you see\n", new_text: "Edit what you see</h1>\n" })).text);
+    } else if (kind === "full-leaves-broken") {
+      log.push((await call("edit", { path: "app/page.tsx", old_text: "</h1>", new_text: "" })).text);
+    } else {
+      log.push((await call("open_file", { path: "app/page.tsx", line: 4 })).text);
+      log.push((await call("highlight", { path: "app/page.tsx", start_line: 4, end_line: 4 })).text);
+      log.push((await call("edit", { path: "app/page.tsx", old_text: "One", new_text: "Uno" })).text);
+      log.push((await call("create_file", { path: "components/new.tsx", text: "export const New = () => <div>new</div>;\n" })).text);
+      log.push((await call("create_file", { path: "components/new.tsx", text: "x" })).text);
+      log.push((await call("edit", { path: "../outside.txt", old_text: "a", new_text: "b" })).text);
+      log.push((await call("edit", { path: "app/page.tsx", old_text: 'className="mt-4"', new_text: 'className="mt-8"' })).text);
+      log.push((await call("show_diff", { path: "app/page.tsx" })).text);
+    }
+    say("Done.");
+    done(log.join("\n"));
+    return;
+  }
+
+  if (kind === "red") say(edit("app/page.tsx", H1, `className="text-4xl font-bold text-red-600"`));
+  else if (kind === "fenced") say("```\n" + edit("app/page.tsx", "Edit what you see", "Hello") + "\n```");
+  else if (kind === "bad-then-good") say(turn === 1 ? edit("app/page.tsx", "this text is not in the file", "x") : edit("app/page.tsx", "One", "Uno"));
+  else if (kind === "retry") say(/not found|would not parse|not one of/.test(text) ? edit("app/page.tsx", "One", "Uno") : "no");
+  else if (kind === "always-broken") say(edit("app/page.tsx", "</h1>", ""));
+  else if (kind === "other-file") say(edit("package.json", "{", "{{"));
+  else if (kind === "escalate") say("<escalate>needs a new component file</escalate>");
+  else if (kind === "ambiguous") say(edit("app/page.tsx", 'className="mt-4"', 'className="mt-6"'));
+  else if (kind === "crash") process.exit(3);
+  else if (kind === "auth") { process.stderr.write("Invalid API key · Please run /login\n"); process.exit(1); }
+  else say("I am not sure what to do.");
+  done("ok");
+}
+
+out({ type: "system", subtype: "boot", args });
+const rl = readline.createInterface({ input: process.stdin });
+let chain = Promise.resolve();
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  const text = msg.message.content.map((b) => b.text ?? "").join("\n");
+  chain = chain.then(() => onUser(text)).catch((err) => done(String(err), true));
+});
+rl.on("close", () => chain.then(() => process.exit(0)));
