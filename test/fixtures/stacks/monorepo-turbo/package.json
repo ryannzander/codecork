@@ -1,0 +1,13 @@
+{
+  "name": "mono",
+  "private": true,
+  "workspaces": [
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "turbo run dev"
+  },
+  "devDependencies": {
+    "turbo": "2"
+  }
+}

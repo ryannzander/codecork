@@ -5,9 +5,10 @@
  */
 import type { Chat, ChatEvent } from "../core/chat";
 import type { Effort, ModelInfo, Permission } from "../core/models";
+import type { RunChoice, RunConfig, RunInfo } from "../host/run";
 import type { AppSettings } from "../host/settings";
 
-export type { AppSettings };
+export type { AppSettings, RunChoice, RunConfig, RunInfo };
 
 export type PreviewState = "off" | "installing" | "starting" | "ready" | "failed" | "stopped";
 
@@ -56,7 +57,7 @@ export interface AppState {
   /** The chat that selections in the preview go to. */
   active?: string;
   /** `stamped` is null until the page has reported whether it carries source stamps. */
-  preview: { origin: string; state: PreviewState; detail?: string; stamped: boolean | null; external?: string };
+  preview: { origin: string; state: PreviewState; detail?: string; stamped: boolean | null; external?: string; run?: RunInfo };
   settings: AppSettings;
   models: ModelInfo[];
   /** How the selection key is written on this machine, e.g. "Alt" or "⌥". */

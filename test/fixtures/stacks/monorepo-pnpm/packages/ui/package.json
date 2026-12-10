@@ -1,0 +1,10 @@
+{
+  "name": "ui",
+  "scripts": {
+    "build": "tsup",
+    "dev": "tsup --watch"
+  },
+  "devDependencies": {
+    "tsup": "8"
+  }
+}

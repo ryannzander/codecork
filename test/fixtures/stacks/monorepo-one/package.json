@@ -1,0 +1,10 @@
+{
+  "name": "mono",
+  "private": true,
+  "workspaces": {
+    "packages": [
+      "apps/*",
+      "packages/*"
+    ]
+  }
+}

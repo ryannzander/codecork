@@ -1,0 +1,12 @@
+{
+  "scripts": {
+    "dev": "remix vite:dev"
+  },
+  "dependencies": {
+    "@remix-run/react": "2"
+  },
+  "devDependencies": {
+    "@remix-run/dev": "2",
+    "vite": "5"
+  }
+}

@@ -1,0 +1,30 @@
+/* ---- how the preview is started: the first look, no preview, Run settings ---- */
+.run-card { display: flex; flex-direction: column; align-items: center; gap: 12px; width: min(460px, 100%); max-height: 100%; overflow-y: auto; }
+.run-body { display: flex; flex-direction: column; gap: 8px; width: 100%; }
+.run-what { width: 100%; margin: 0; padding: 8px 12px; border: 1px solid var(--border-2); border-radius: 10px; background: var(--surface); text-align: left; display: flex; flex-direction: column; gap: 4px; }
+.run-row { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.run-row dt { flex: none; width: 46px; color: var(--text-3); font-size: 11.5px; }
+.run-row dd { margin: 0; min-width: 0; flex: 1; }
+.run-row code { font: 12px/1.5 var(--mono); color: var(--text); overflow-wrap: anywhere; white-space: pre-wrap; }
+.run-foot { display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; }
+.run-pick, .run-found { display: flex; flex-direction: column; gap: 4px; width: 100%; }
+.run-found { margin-top: 4px; align-items: center; }
+.run-app { display: flex; align-items: baseline; gap: 10px; width: 100%; min-height: 30px; padding: 5px 10px; border-radius: 8px; border: 1px solid var(--border-2); color: var(--text-2); text-align: left; }
+.run-app:hover { background: var(--surface-2); color: var(--text); }
+.run-app:focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 70%, transparent); outline-offset: 1px; }
+.run-app.on { border-color: color-mix(in srgb, var(--accent) 70%, var(--border-2)); background: var(--surface); color: var(--text); }
+.run-app-name { flex: none; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.run-app-what { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); font: 11.5px var(--mono); }
+
+.run-dialog { width: min(480px, 100vw - 32px); overflow-y: auto; }
+.run-dialog .seg { margin-top: 0; flex: none; }
+.run-fields { display: flex; flex-direction: column; gap: 10px; }
+.run-field { display: flex; flex-direction: column; gap: 4px; }
+.run-label { font-size: 12px; color: var(--text-2); }
+.run-hint { font-size: 11.5px; color: var(--text-3); }
+.run-dialog .mono { font-family: var(--mono); font-size: 12px; }
+.run-dialog textarea { padding: 8px 10px; border-radius: 8px; background: var(--surface); border: 1px solid var(--border-2); outline: none; resize: vertical; min-height: 56px; color: inherit; }
+.run-dialog textarea:focus { border-color: color-mix(in srgb, var(--accent) 60%, var(--border-2)); }
+.run-dialog .error { margin-top: 0; }
+.run-gap { flex: 1; }
+.veil .run-doing { font-family: var(--mono); color: var(--text-2); }

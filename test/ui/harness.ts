@@ -156,6 +156,8 @@ export interface StartOptions {
   port?: number;
   fakeLog?: string;
   env?: Record<string, string>;
+  /** Show a project's detected command before its first run, as the real app does. Off here so projects just start. */
+  askRun?: boolean;
 }
 
 interface Rpc {
@@ -216,6 +218,7 @@ export class AppServer {
     const args = [path.join(DIST, "server.js"), "--port", String(port), "--data", this.data, "--token", TOKEN, "--claude", FAKE, "--quiet"];
     if (this.project) args.push("--open", this.project);
     else args.push("--fresh");
+    if (!this.opts.askRun) args.push("--trust-run");
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       PATH: `${BIN}${path.delimiter}${process.env.PATH ?? ""}`,

@@ -1,0 +1,8 @@
+{
+  "scripts": {
+    "build": "esbuild app/javascript/*.* --bundle"
+  },
+  "dependencies": {
+    "esbuild": "0.25"
+  }
+}

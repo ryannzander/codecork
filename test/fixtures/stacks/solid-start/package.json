@@ -1,0 +1,10 @@
+{
+  "scripts": {
+    "dev": "vinxi dev"
+  },
+  "dependencies": {
+    "@solidjs/start": "1",
+    "solid-js": "1",
+    "vinxi": "0.5"
+  }
+}

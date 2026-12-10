@@ -253,6 +253,18 @@ try {
   const asked = await until("the window to ask about the new folder", dialog, 15_000);
   check("a new folder waits for a yes, and the question names it", (await call("app", "state")).project?.path !== project && asked.includes(path.basename(project)), asked.slice(0, 120));
   await page.evaluate(() => [...document.querySelectorAll('[role="alertdialog"] button')].find((b) => b.textContent === "Open")?.click());
+  // The folder is open, and what its files say to run is shown first: nothing of it has started.
+  const look = await until(
+    "the first look at what the folder would run",
+    async () => {
+      const s = await call("app", "state");
+      const card = await page.evaluate(() => document.querySelector('[role="group"][aria-label="Start the preview"]')?.textContent ?? null);
+      return s.project?.path === project && s.preview.run?.status === "ask" && card ? { s, card } : null;
+    },
+    15_000,
+  );
+  check("a command found in the folder is shown before it runs", look.s.preview.state === "off" && look.s.preview.run.config?.command === "npm run dev" && look.card.includes("npm run dev"), look.card.slice(0, 160));
+  await page.evaluate(() => [...document.querySelectorAll('[role="group"][aria-label="Start the preview"] button')].find((b) => b.textContent === "Run")?.click());
   const opened2 = await until("the project to open with its preview running", async () => {
     const s = await call("app", "state");
     return s.project?.path === project && s.preview.state === "ready" ? s : s.preview.state === "failed" ? Promise.reject(new Error(`preview failed: ${s.preview.detail}`)) : null;

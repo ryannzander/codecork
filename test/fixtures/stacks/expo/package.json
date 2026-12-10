@@ -1,0 +1,12 @@
+{
+  "scripts": {
+    "start": "expo start",
+    "android": "expo start --android",
+    "web": "expo start --web"
+  },
+  "dependencies": {
+    "expo": "53",
+    "react-native": "0.79",
+    "react-native-web": "0.20"
+  }
+}

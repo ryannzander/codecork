@@ -205,7 +205,7 @@ export async function openProject(path: string, trusted = false): Promise<boolea
     const dir = r.confirm;
     const yes = await confirm(
       "Open this folder?",
-      `${dir.replace(/^\/(Users|home)\/[^/]+/, "~")}\n\nCodeCork will install this project's packages, run its dev script, and let the agent follow instructions found in it. Only open folders you trust.`,
+      `${dir.replace(/^\/(Users|home)\/[^/]+/, "~")}\n\nThe agent will follow instructions found in this folder, and CodeCork will offer to run the command that starts it. Only open folders you trust.`,
       "Open",
       "primary",
     );

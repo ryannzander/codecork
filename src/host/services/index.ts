@@ -5,6 +5,7 @@ import { filesService } from "./files";
 import { gitService } from "./git";
 import { prService } from "./pr";
 import { scheduleService } from "./schedule";
+import { runService } from "./run";
 import { termService } from "./term";
 
 export function registerServices(app: App): void {
@@ -14,4 +15,5 @@ export function registerServices(app: App): void {
   app.register("cloud", cloudService(app));
   app.register("pr", prService(app));
   app.register("schedule", scheduleService(app));
+  app.register("run", runService(app));
 }

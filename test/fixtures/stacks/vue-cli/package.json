@@ -1,0 +1,12 @@
+{
+  "scripts": {
+    "serve": "vue-cli-service serve",
+    "build": "vue-cli-service build"
+  },
+  "dependencies": {
+    "vue": "3"
+  },
+  "devDependencies": {
+    "@vue/cli-service": "5"
+  }
+}

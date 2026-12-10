@@ -1,0 +1,9 @@
+{
+  "name": "web",
+  "scripts": {
+    "dev": "next dev"
+  },
+  "dependencies": {
+    "next": "16"
+  }
+}

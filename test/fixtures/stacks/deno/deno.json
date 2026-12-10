@@ -1,0 +1,4 @@
+{
+  // tasks
+  "tasks": { "dev": "deno run --watch --allow-net main.ts", },
+}

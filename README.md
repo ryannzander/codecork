@@ -40,7 +40,7 @@ xattr -cr /Applications/CodeCork.app
 
 **Start from an idea.** The home screen is one box: describe the app and press Enter. CodeCork creates a Next.js project in `~/CodeCork/<name>`, installs it, starts the dev server and builds what you described while you watch.
 
-**Or open any project.** Next.js (App Router) projects get the full experience. Other web projects work too: CodeCork runs their `dev` script, or you point it at a dev server you already have running.
+**Or open any project.** Any framework, any language, and projects that are not web apps at all: see [Any stack](#any-stack).
 
 **Chat with an agent that does the work.** Each chat is its own Claude Code session with its own model, effort level and permissions. Run several at once in tabs. Messages you send while it is busy queue up. Every turn can be undone.
 
@@ -76,6 +76,41 @@ What other people wrote on GitHub is treated as untrusted text. It is shown as t
 Limits: the list shows open pull requests only, up to 300. Marking a pull request ready or draft, and seeing or changing which threads are resolved, need GitHub's GraphQL API; where the signed-in token is refused there, CodeCork says so and the rest keeps working. Review requests made to a team are not counted as yours.
 
 The tests never reach GitHub: a stand-in for `gh` (`test/fixtures/bin/gh`) answers from a pretend repository and records what was asked of it.
+
+## Any stack
+
+CodeCork looks at the folder and works out how to show it. Nothing in it has to be a web framework CodeCork knows.
+
+**What it recognises.** Any `package.json` with a `dev`, `start` or `serve` script, run with npm, pnpm, yarn or bun (going by the lock file and `packageManager`); Vite, Next.js, Remix, Astro, SvelteKit, Nuxt, Angular, Vue CLI, Create React App, Gatsby, Eleventy, Docusaurus, Storybook and Expo for the web; Django, Flask, FastAPI, Streamlit and MkDocs (through uv, Poetry, Pipenv or a local virtual environment when the project uses one); Rails, Jekyll and Sinatra; Laravel and plain PHP; Go; Rust (Trunk, Leptos, or `cargo run` as a choice); Phoenix; Spring Boot through the Gradle or Maven wrapper; .NET; Deno; Hugo and Zola; a `Procfile`, or a `dev` target in a `Makefile`; and a plain folder of HTML. In a monorepo with several apps you pick one. Docker Compose is offered as a choice and never started for you.
+
+**You see the command first.** The first time a project is opened, the preview shows what was found and the exact command (and install command) it would run. Nothing from the project's files runs until you press Run. After that the project starts by itself, and it asks again only when the command it would run is no longer the one you approved. Projects CodeCork created start straight away.
+
+**The Run setting is yours.** "Run settings…" in the preview's menu edits the command, the folder it runs in, the address to show, environment variables and the install command. It is prefilled with what was found and saved with the project. A command you typed is kept whatever the project's files say later. You can also point the preview at a server you start yourself, or turn the preview off.
+
+**Finding the address.** CodeCork offers the server a free port (`PORT`, and `$PORT` in the command), reads the addresses it prints, and otherwise watches which port the command and everything it started open on this machine. A server that picks another port is followed there. If nothing answers in time, the preview says so and offers the log and the Run settings.
+
+**A plain folder just works.** HTML without a server is shown by a small built-in one: this machine only, confined to the project folder, with live reload (a stylesheet change is swapped in without reloading the page).
+
+**No preview is fine.** A library, a command-line tool, scripts, a mobile app or data gets a quiet "No preview for this project" with "Set a run command" beside it. Chat, code, changes and terminals work the same.
+
+**Select-to-edit finds the code on any stack.** Where a framework's dev build says where an element was written, CodeCork uses that; otherwise it searches the project. The agent is told which it was: "reported by … in the running page", or "a guess". What was tried in a real page, in Chromium, through the whole app:
+
+| Stack | What the page gives | Result |
+| --- | --- | --- |
+| Next.js and plain HTML | CodeCork's own marks | exact file and line |
+| React 19.3 (Vite) | the element's creation stack, mapped back through the source map | exact file and line, and where the component is used |
+| React 19.0 (Vite) | component names only | found by searching, labelled a guess |
+| React 18.3 (Vite) | the file, with a line that is often wrong | the file from React, the line by searching it |
+| Vue 3.5 | the component's file and names | the file from Vue, the line by searching it |
+| Svelte 5 and 4 | file, line and column on every element | exact file and line |
+| Astro 5 | file and line on every element | exact file and line |
+| Preact 10 | file, line and column | exact file and line |
+| Angular 22 | component names only | found by searching, labelled a guess |
+| Solid 1.9 | nothing | found by searching, labelled a guess |
+
+Written from each project's documentation and not tried in a real page: Qwik, Vue 2, and the attributes that inspector plugins add (`data-v-inspector`, `data-qwik-inspector`, `data-source-loc`, `data-insp-path`, `data-inspector-*`, `data-component-path`).
+
+When nothing is known, the agent gets the element's tag, id, classes, text, a few attributes, its markup as rendered and its place in the page, with a short list of files that may hold it.
 
 ## Windows, tabs and keys
 
@@ -154,6 +189,7 @@ npm run build && npm run web -- --open /path/to/project
 
 - **A folder you have never opened is asked about first.** Opening a project installs its packages, runs its dev script and lets the agent read its instruction files, so a new folder (picked, dropped on the app, or named when launching it) waits for a yes. Folders CodeCork made, and ones already on your list, open straight away.
 - **The page in the preview is treated as untrusted.** It can ask for changes (that is the point), but such a request cannot read or change `.env*`, `.npmrc`, `CLAUDE.md`, `AGENTS.md`, `.mcp.json`, or anything under `.claude/`, `.git/` or `.ssh/`. It can only trigger window and layout shortcuts, never "allow" on a permission question. It never receives the app's own sign-in cookie, cannot navigate the app's window, and the preview address must be on this machine.
+- **A project's command is shown before it first runs.** What a folder's files say to run (a package script, a `Makefile` target, a `Procfile` line) is only proposed: the preview shows the exact command and waits for Run, and asks again if that command later changes. A command is started as a program with its arguments; only a line that itself uses shell syntax (a pipe, `&&`) goes to a shell, exactly as you approved it. The built-in file server never serves anything outside the project folder or any dot file.
 - **The app's page cannot be framed** by another site, and both the app and the preview answer only to this machine's own names.
 
 That is not a sandbox: an agent you give full permission to, and the dev script of a project you chose to open, run as you.
@@ -180,6 +216,8 @@ npm run test:app
 - **Builds are not signed yet.** Signing is wired up but has never run: it needs certificates only the owner can buy (see [Signed builds](#signed-builds)). Until then macOS will refuse to open the app until you clear the quarantine flag (see above), and on macOS the app cannot install updates by itself without a signature: it links to the release page instead. Windows shows a SmartScreen warning.
 - **Cloud sessions** are started through the Claude Code CLI. With Claude Code 2.1.341 the sidebar lists sessions started from this app only, without live progress; open one in the browser or a terminal to watch it (see Cloud sessions above). The live view and the account-wide list have only been run against the test fixture, never the real service. Continuing a session locally is one-way. On Windows this needs the native `claude.exe`, not the npm install.
 - **Voice** needs to download its model from huggingface.co once. If that is blocked on your network, dictation says so and nothing else is affected.
+- **Most stacks were matched against small sample folders, not run.** Run for real, on Linux: npm, pnpm, yarn and bun scripts, Go, Cargo, plain PHP, a `Procfile`, a `Makefile`, a plain folder, and the dev servers of Vite (React, Vue, Svelte, Preact, Solid), Astro and Angular. Everything else on the list was only recognised from its marker files. Watching which port a command opens was tried on Linux only; the macOS and Windows ways of doing it, and starting `.cmd` tools on Windows, have unit tests but were never run on those systems.
+- **The first look is about the command line.** If an approved `npm run dev` later runs something else because the script behind it changed, CodeCork does not ask again.
 - **Text you have typed in the editor but not yet saved** (about half a second with autosave on) is not visible to the agent.
 
 ## Releases

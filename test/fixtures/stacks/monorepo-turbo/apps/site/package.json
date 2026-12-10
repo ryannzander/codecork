@@ -1,0 +1,9 @@
+{
+  "name": "site",
+  "scripts": {
+    "dev": "astro dev"
+  },
+  "dependencies": {
+    "astro": "5"
+  }
+}
