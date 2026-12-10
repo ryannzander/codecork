@@ -117,6 +117,11 @@ jobs:
         if: runner.os == 'Linux'
         run: xvfb-run -a node test/app/smoke.mjs --app release/linux-unpacked/codecork
 
+      # Scheduled tasks keep the app alive with its window closed; this drives that in the real app.
+      - name: Check the app stays for scheduled tasks
+        if: runner.os == 'Linux'
+        run: xvfb-run -a node test/app/background.mjs
+
       - name: Smoke-test the packaged app (macOS)
         if: runner.os == 'macOS'
         run: node test/app/smoke.mjs --app release/mac-arm64/CodeCork.app/Contents/MacOS/CodeCork
