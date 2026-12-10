@@ -173,7 +173,9 @@ test.describe("boot", () => {
     await app.idle(chat);
     await app.press("mod+j");
     await expect(app.tab("term:1")).toBeVisible();
-    await app.press("mod+l");
+    // The terminal takes the keyboard a moment after its tab appears; go back to the chat once it has.
+    await expect.poll(async () => (await app.snap()).focus.pane).toBe("term:1");
+    await app.composer(chat).click();
     await app.composer(chat).fill("half a thought");
     const before = await app.layout();
     // Drafts are saved a moment after typing stops.

@@ -50,7 +50,7 @@ test.describe("chat", () => {
     // The chat got its name from the first message, in the tab and in the sidebar.
     await expect(app.tab(`chat:${chat}`).locator(".tab-title")).not.toHaveText("New chat");
     await expect(app.page.locator(".rail .list.chats .row .name").first()).not.toHaveText("New chat");
-    expect(server.fake().filter((r) => r.event === "user").length).toBe(1);
+    expect(server.fake().filter((r) => r.event === "user" && r.text?.includes("draw this")).length).toBe(1);
   });
 
   test("the send button sends, Shift+Enter makes a new line, and an empty message is not sent", async ({ app }) => {

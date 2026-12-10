@@ -133,7 +133,8 @@ export async function deleteChat(id: string, title: string): Promise<void> {
       }
       if (fresh) {
         const next = `chat:${fresh.id}`;
-        dock.update((l) => tree.replace(l, pane, next), { animate: false });
+        // The keyboard goes to the fresh chat, not back to a list row that has just disappeared.
+        dock.update((l) => tree.activate(tree.replace(l, pane, next), next), { animate: false, focus: true });
       }
     } else await dock.close(pane);
   }

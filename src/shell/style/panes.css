@@ -1,5 +1,6 @@
 /* ---- chat ---------------------------------------------------------------- */
-.chat { display: flex; flex-direction: column; min-height: 0; position: relative; height: 100%; }
+/* Clipped: in a very short pane the message box must not spill over the pane below and take its clicks. */
+.chat { display: flex; flex-direction: column; min-height: 0; position: relative; height: 100%; overflow: hidden; }
 .thread { flex: 1; overflow-y: auto; padding: 10px 16px 24px; min-height: 0; outline: none; }
 .thread-inner { display: flex; flex-direction: column; gap: 14px; max-width: 760px; margin: 0 auto; }
 .thread-inner > * { content-visibility: auto; contain-intrinsic-size: auto 60px; }
