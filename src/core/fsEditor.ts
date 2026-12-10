@@ -30,6 +30,10 @@ export class FsEditor implements EditorPort {
     this.note(`reveal ${file}:${line}`);
   }
 
+  async present(file: string, line: number): Promise<void> {
+    this.note(`present ${file}:${line}`);
+  }
+
   async highlight(file: string, startLine: number, endLine: number): Promise<void> {
     this.note(`highlight ${file}:${startLine}-${endLine}`);
   }

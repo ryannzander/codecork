@@ -11,6 +11,7 @@ import * as path from "node:path";
 
 type LoadConfig = (phase: string, dir: string, opts?: unknown) => Promise<NextConfig>;
 interface NextConfig {
+  devIndicators?: unknown;
   turbopack?: { rules?: Record<string, unknown> };
   webpack?: ((config: WebpackConfig, ctx: { dev: boolean }) => WebpackConfig) | null;
 }
@@ -26,6 +27,8 @@ const wrapped = new WeakMap<object, object>();
 export function applyStamping(config: NextConfig, dir: string): NextConfig {
   if (done.has(config)) return config;
   done.add(config);
+  // Next's floating dev badge has no place in a preview the user draws on.
+  if (process.env.CODECORK_DEV_INDICATORS !== "1") config.devIndicators = false;
   const use = { loader: LOADER, options: { root: dir, components: process.env.CODECORK_STAMP_COMPONENTS !== "0" } };
 
   // Turbopack (default bundler from Next 16).

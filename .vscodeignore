@@ -1,6 +1,7 @@
 **
 !dist/extension.js
 !dist/overlay.js
+!dist/shell.js
 !dist/stamp/loader.cjs
 !dist/stamp/preload.cjs
 !package.json

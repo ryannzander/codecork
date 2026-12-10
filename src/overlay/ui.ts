@@ -13,39 +13,40 @@ const CSS_TEXT = `
 .catch { position: fixed; inset: 0; pointer-events: none; }
 .catch.armed { pointer-events: auto; cursor: crosshair; }
 svg { position: fixed; inset: 0; width: 100%; height: 100%; overflow: visible; }
-path { fill: ${ACCENT}22; stroke: ${ACCENT}; stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round;
+path { fill: ${ACCENT}1c; stroke: ${ACCENT}; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round;
   transition: opacity .25s; }
 path.fade { opacity: 0; }
-.popup { position: fixed; width: 320px; box-sizing: border-box; pointer-events: auto; background: #1b1b1f; color: #f4f3ee;
-  border: 1px solid ${ACCENT}; border-radius: 10px; padding: 8px 10px 6px;
-  box-shadow: 0 10px 30px rgba(0,0,0,.35), 0 0 0 3px ${ACCENT}33; }
+.popup { position: fixed; width: 320px; box-sizing: border-box; pointer-events: auto; background: #1c1c1c; color: #e4e4e4;
+  border: 1px solid #333; border-radius: 12px; padding: 10px 12px 8px;
+  box-shadow: 0 14px 36px rgba(0,0,0,.4); }
 textarea { all: unset; display: block; width: 100%; box-sizing: border-box; color: inherit; font: inherit; font-size: 14px;
   resize: none; overflow: hidden; white-space: pre-wrap; word-break: break-word; min-height: 20px; max-height: 120px; }
-textarea::placeholder { color: #8b8a85; }
-.hint { margin-top: 6px; font-size: 11px; color: #8b8a85; display: flex; gap: 10px; white-space: nowrap; overflow: hidden; }
-.hint b { color: #c9c7c0; font-weight: 500; }
-.ring { position: fixed; box-sizing: border-box; border: 2px solid ${ACCENT}; border-radius: 6px;
+textarea::placeholder { color: #6a6a6a; }
+.hint { margin-top: 8px; font-size: 11px; color: #6a6a6a; display: flex; gap: 12px; white-space: nowrap; overflow: hidden; }
+.hint b { color: #a1a1a1; font-weight: 500; }
+.ring { position: fixed; box-sizing: border-box; border: 1.5px solid ${ACCENT}; border-radius: 6px;
   animation: pulse 1.1s ease-in-out infinite; }
-.pill { position: fixed; pointer-events: auto; display: inline-flex; align-items: center; gap: 6px; max-width: 320px;
-  background: ${ACCENT}; color: #fff; border-radius: 999px; padding: 2px 9px 2px 7px; font-size: 11px; font-weight: 600;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; box-shadow: 0 2px 8px rgba(0,0,0,.25); }
-.pill i { width: 6px; height: 6px; border-radius: 50%; background: #fff; flex: none; animation: pulse .8s ease-in-out infinite; }
-.done .ring { border-color: #2f9e62; animation: none; }
-.done .pill { background: #2f9e62; }
-.failed .ring { border-color: #d64545; animation: none; }
-.failed .pill { background: #d64545; cursor: pointer; }
+.pill { position: fixed; pointer-events: auto; display: inline-flex; align-items: center; gap: 7px; max-width: 320px;
+  background: #161616; color: #e4e4e4; border-radius: 999px; padding: 3px 10px 3px 8px; font-size: 11px; font-weight: 500;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; box-shadow: 0 4px 14px rgba(0,0,0,.3); }
+.pill i { width: 6px; height: 6px; border-radius: 50%; background: ${ACCENT}; flex: none; animation: pulse .8s ease-in-out infinite; }
+.done .ring { border-color: #4cc38a; animation: none; }
+.done .pill i { background: #4cc38a; }
+.failed .ring { border-color: #e5645f; animation: none; }
+.failed .pill { cursor: pointer; }
+.failed .pill i { background: #e5645f; }
 .done .pill i, .failed .pill i { animation: none; }
 .badge { transition: opacity .4s; }
 .badge.out { opacity: 0; }
-.toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); background: #1b1b1f; color: #f4f3ee;
+.toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); background: #161616; color: #e4e4e4;
   border-radius: 999px; padding: 6px 14px; font-size: 12px; box-shadow: 0 6px 20px rgba(0,0,0,.3); transition: opacity .3s; }
 @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
 @media (prefers-reduced-motion: reduce) { .ring, .pill i { animation: none; } }
 `;
 
 const LABELS: Record<TaskState, string> = {
-  thinking: "Claude · thinking",
-  editing: "Claude · editing",
+  thinking: "Thinking",
+  editing: "Editing",
   done: "Done",
   failed: "Failed",
   cancelled: "Cancelled",

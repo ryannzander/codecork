@@ -20,6 +20,8 @@ export interface EditorPort {
   exists(file: string): Promise<boolean>;
   /** Open the file beside the preview and scroll to a line. Never steals keyboard focus. */
   reveal(file: string, line: number): Promise<void>;
+  /** Bring a file up for the user because they should look at it: opens the code pane if it is closed. */
+  present(file: string, line: number): Promise<void>;
   /** Tint lines for a moment. */
   highlight(file: string, startLine: number, endLine: number): Promise<void>;
   /** Replace one span as a single undo step. */

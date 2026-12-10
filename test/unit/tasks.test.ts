@@ -66,7 +66,7 @@ beforeEach(async () => {
     editor,
     send: (m) => sent.push(m),
     log: (l) => logs.push(l),
-    settings: () => ({ claudeCommand: FAKE, quickModel: "haiku", fullModel: "sonnet", quickCrop: false, modifier: "alt", subscriptionOnly: true }),
+    settings: () => ({ claudeCommand: FAKE, quickModel: "haiku", fullModel: "sonnet", chatModel: "sonnet", quickCrop: false, modifier: "alt", subscriptionOnly: true }),
     scratch: path.join(root, ".scratch"),
   });
   await tasks.start();

@@ -9,6 +9,8 @@ const targets = [
   { entryPoints: ["src/extension.ts"], outfile: "dist/extension.js", platform: "node", format: "cjs", target: "node20", external: ["vscode"] },
   // Injected into the previewed page.
   { entryPoints: ["src/overlay/index.ts"], outfile: "dist/overlay.js", platform: "browser", format: "iife", target: "es2020" },
+  // The shell webview: chat, preview and everything around them.
+  { entryPoints: ["src/shell/index.ts"], outfile: "dist/shell.js", platform: "browser", format: "iife", target: "es2022", loader: { ".css": "text" } },
   // Loaded by the app's bundler and by `next dev` itself.
   { entryPoints: ["src/stamp/loader.ts"], outfile: "dist/stamp/loader.cjs", platform: "node", format: "cjs", target: "node18", footer: { js: "module.exports = module.exports.default;" } },
   { entryPoints: ["src/stamp/preload.ts"], outfile: "dist/stamp/preload.cjs", platform: "node", format: "cjs", target: "node18" },

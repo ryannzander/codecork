@@ -27,6 +27,8 @@ export interface ClaudeOptions {
   /** Which settings files the CLI reads: "" for none, "project" for CLAUDE.md and project settings. */
   settingSources?: string;
   effort?: "low" | "medium" | "high";
+  /** Stream text as it is written (stream_event messages), for the chat. */
+  partialMessages?: boolean;
   /** Drop ANTHROPIC_API_KEY so the subscription login is used. */
   subscriptionOnly?: boolean;
   env?: NodeJS.ProcessEnv;
@@ -140,6 +142,7 @@ export class ClaudeProcess extends EventEmitter<Events> {
     if (o.mcp) args.push("--mcp-config", file("mcp.json", JSON.stringify({ mcpServers: o.mcp })));
     if (o.allowedTools?.length) args.push("--allowedTools", o.allowedTools.join(","));
     if (o.effort) args.push("--effort", o.effort);
+    if (o.partialMessages) args.push("--include-partial-messages");
     // On Windows an empty argument vanishes under shell quoting; spell it out.
     return process.platform === "win32" ? args.map((a) => (a === "" ? '""' : /\s/.test(a) ? `"${a}"` : a)) : args;
   }

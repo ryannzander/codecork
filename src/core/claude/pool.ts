@@ -6,7 +6,7 @@
  */
 import { ClaudeProcess, type ClaudeOptions } from "./process";
 
-export type Kind = "quick" | "full";
+export type Kind = "quick" | "full" | "chat";
 
 export interface Spare {
   proc: ClaudeProcess;
@@ -17,7 +17,7 @@ export interface Spare {
 export type Factory = (kind: Kind) => { options: ClaudeOptions; tag: string };
 
 /** Quick tweaks arrive in bursts ("fire and forget"), so two are kept booted. */
-const DEPTH: Record<Kind, number> = { quick: 2, full: 1 };
+const DEPTH: Record<Kind, number> = { quick: 2, full: 1, chat: 1 };
 
 export class ClaudePool {
   private readonly spares = new Map<Kind, Spare[]>();
@@ -30,7 +30,7 @@ export class ClaudePool {
   ) {}
 
   /** Boots spares ahead of need. Safe to call often. */
-  warm(kinds: Kind[] = ["quick", "full"]): void {
+  warm(kinds: Kind[] = ["quick", "full", "chat"]): void {
     if (this.disposed) return;
     for (const kind of kinds) {
       const list = (this.spares.get(kind) ?? []).filter((s) => !s.proc.exited);

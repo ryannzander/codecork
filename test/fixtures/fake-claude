@@ -42,6 +42,28 @@ async function onUser(text) {
     await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fake", version: "0" } });
     const tools = (await rpc("tools/list", {})).tools.map((t) => t.name);
     const log = [`tools:${tools.join(",")}`];
+    if (kind === "chat-build") {
+      // What the real CLI sends with --include-partial-messages: deltas, then the whole block.
+      for (const text of ["Building ", "it."]) out({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text } } });
+      say("Building it.");
+      out({ type: "assistant", message: { content: [{ type: "tool_use", id: "r1", name: "Read", input: { file_path: `${process.cwd()}/app/page.tsx` } }] } });
+      log.push((await call("create_file", { path: "components/card.tsx", text: "export const Card = () => <div>card</div>;\n" })).text);
+      log.push((await call("edit", { path: "app/page.tsx", old_text: "One", new_text: "Uno" })).text);
+      log.push((await call("edit", { path: "app/page.tsx", old_text: "Two", new_text: "Dos" })).text);
+      log.push((await call("open_file", { path: "app/page.tsx", line: 5 })).text);
+      say(`Built. context=${/Message from the user:/.test(text)} turn=${turn}`);
+      done(log.join("\n"));
+      return;
+    }
+    if (kind === "chat-hang") {
+      say("Starting.");
+      return; // never finishes; the test stops it
+    }
+    if (kind === "chat-plain") {
+      say(`Hello. turn=${turn}`);
+      done("ok");
+      return;
+    }
     if (kind === "full-broken-then-fixed") {
       log.push((await call("edit", { path: "app/page.tsx", old_text: "</h1>", new_text: "" })).text);
       log.push((await call("edit", { path: "app/page.tsx", old_text: "Edit what you see\n", new_text: "Edit what you see</h1>\n" })).text);

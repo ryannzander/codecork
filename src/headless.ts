@@ -27,6 +27,7 @@ async function main(): Promise<void> {
     claudeCommand: arg("claude", "claude"),
     quickModel: arg("quick-model", "haiku"),
     fullModel: arg("full-model", "sonnet"),
+    chatModel: arg("chat-model", "sonnet"),
     quickCrop: false,
     modifier: "alt",
     subscriptionOnly: true,

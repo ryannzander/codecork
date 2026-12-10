@@ -1,7 +1,7 @@
 {
   "name": "codecork",
   "displayName": "CodeCork",
-  "description": "Circle anything in a live Next.js preview, say the change, and watch Claude type it.",
+  "description": "Describe an app, watch Claude build it in a live preview, and circle anything to change it.",
   "version": "0.1.0",
   "publisher": "ryannzander",
   "private": true,
@@ -19,13 +19,7 @@
   ],
   "main": "./dist/extension.js",
   "activationEvents": [
-    "workspaceContains:next.config.js",
-    "workspaceContains:next.config.mjs",
-    "workspaceContains:next.config.ts",
-    "workspaceContains:next.config.cjs",
-    "workspaceContains:next.config.mts",
-    "workspaceContains:*/*/next.config.*",
-    "workspaceContains:*/next.config.*"
+    "onStartupFinished"
   ],
   "scripts": {
     "build": "node esbuild.mjs",
@@ -51,10 +45,19 @@
   "contributes": {
     "commands": [
       {
-        "command": "codecork.openPreview",
-        "title": "Open Preview",
-        "category": "CodeCork",
-        "icon": "$(browser)"
+        "command": "codecork.open",
+        "title": "Open",
+        "category": "CodeCork"
+      },
+      {
+        "command": "codecork.newChat",
+        "title": "New Chat",
+        "category": "CodeCork"
+      },
+      {
+        "command": "codecork.toggleCode",
+        "title": "Show or Hide Code",
+        "category": "CodeCork"
       },
       {
         "command": "codecork.undoLastTask",
@@ -63,7 +66,7 @@
       },
       {
         "command": "codecork.restartDevServer",
-        "title": "Restart Dev Server",
+        "title": "Restart Preview",
         "category": "CodeCork"
       },
       {
@@ -73,12 +76,12 @@
       },
       {
         "command": "codecork.applyLeanLayout",
-        "title": "Apply Lean Layout",
+        "title": "Apply Quiet Layout",
         "category": "CodeCork"
       },
       {
         "command": "codecork.restoreLayout",
-        "title": "Restore Layout",
+        "title": "Restore VS Code Layout",
         "category": "CodeCork"
       },
       {
@@ -89,9 +92,19 @@
     ],
     "keybindings": [
       {
-        "command": "codecork.openPreview",
+        "command": "codecork.open",
         "key": "ctrl+alt+p",
         "mac": "cmd+alt+p"
+      },
+      {
+        "command": "codecork.newChat",
+        "key": "ctrl+alt+n",
+        "mac": "cmd+alt+n"
+      },
+      {
+        "command": "codecork.toggleCode",
+        "key": "ctrl+alt+c",
+        "mac": "cmd+alt+c"
       },
       {
         "command": "codecork.undoLastTask",
@@ -104,8 +117,8 @@
       "properties": {
         "codecork.devServerUrl": {
           "type": "string",
-          "default": "http://localhost:3000",
-          "description": "Where `next dev` listens. The preview proxies this address."
+          "default": "",
+          "markdownDescription": "Leave empty and CodeCork runs the project's dev server itself, on a free port. Set a URL (e.g. `http://localhost:3000`) to use a dev server you start yourself."
         },
         "codecork.lassoModifier": {
           "type": "string",
@@ -151,12 +164,27 @@
             "off"
           ],
           "default": "workspace",
-          "description": "Hide the activity bar, minimap, breadcrumbs and command center, once, in this workspace or everywhere."
+          "markdownDescription": "Where the quiet layout (dark theme, hidden activity bar, status bar and tabs) is written: this workspace's settings, your user settings (every window, including the home screen with no folder open), or nowhere."
         },
-        "codecork.preview.openOnStartup": {
+        "codecork.models.chat": {
+          "type": "string",
+          "default": "sonnet",
+          "enum": [
+            "haiku",
+            "sonnet",
+            "opus"
+          ],
+          "description": "Model for the chat."
+        },
+        "codecork.openOnStartup": {
           "type": "boolean",
-          "default": false,
-          "description": "Open the preview when a Next.js project opens."
+          "default": true,
+          "description": "Open CodeCork when a Next.js project, an empty folder or an empty window opens."
+        },
+        "codecork.projectsFolder": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Where \"Start from scratch\" creates projects. Empty means `~/CodeCork`."
         }
       }
     }

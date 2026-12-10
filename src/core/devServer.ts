@@ -1,0 +1,172 @@
+/**
+ * The project's `next dev`, run as a child process so the user never has to
+ * look at a terminal. It gets its own free port and the stamping hook.
+ */
+import { spawn, type ChildProcess } from "node:child_process";
+import { EventEmitter } from "node:events";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { freePort, listening } from "./net";
+import { packageManager } from "./project";
+
+export type DevState = "stopped" | "installing" | "starting" | "ready" | "failed";
+
+export interface DevOptions {
+  root: string;
+  /** Absolute path of dist/stamp/preload.cjs, or undefined to run unstamped. */
+  preload?: string;
+  log: (line: string) => void;
+  /** How long to wait for the server to accept connections. */
+  bootTimeout?: number;
+}
+
+interface Events {
+  state: [state: DevState, detail: string | undefined];
+}
+
+export class DevServer extends EventEmitter<Events> {
+  state: DevState = "stopped";
+  detail: string | undefined;
+  url = "";
+  private child: ChildProcess | undefined;
+  private tail = "";
+  private run = 0;
+  private starting: Promise<void> | undefined;
+
+  constructor(private readonly opts: DevOptions) {
+    super();
+  }
+
+  /** Installs dependencies if they are missing, then starts the dev script. Safe to call again. */
+  start(): Promise<void> {
+    if (this.state === "ready") return Promise.resolve();
+    this.starting ??= this.boot().finally(() => (this.starting = undefined));
+    return this.starting;
+  }
+
+  async restart(): Promise<void> {
+    await this.stop();
+    await this.start();
+  }
+
+  async stop(): Promise<void> {
+    this.run++;
+    const child = this.child;
+    this.child = undefined;
+    if (child) await killTree(child);
+    this.set("stopped");
+  }
+
+  private set(state: DevState, detail?: string): void {
+    if (this.state === state && this.detail === detail) return;
+    this.state = state;
+    this.detail = detail;
+    this.emit("state", state, detail);
+  }
+
+  private async boot(): Promise<void> {
+    const run = ++this.run;
+    const { root, log } = this.opts;
+    const pm = packageManager(root);
+    const stale = (): boolean => run !== this.run;
+
+    if (!fs.existsSync(path.join(root, "node_modules", "next"))) {
+      this.set("installing", "Installing dependencies");
+      log(`dev: ${pm} install in ${root}`);
+      const code = await this.exec(`${pm} install`, {});
+      if (stale()) return;
+      if (code !== 0) {
+        this.set("failed", `${pm} install failed: ${this.lastLine()}`);
+        return;
+      }
+    }
+
+    const port = await freePort();
+    if (stale()) return;
+    this.url = `http://localhost:${port}`;
+    this.set("starting", "Starting the preview");
+    const env: NodeJS.ProcessEnv = { PORT: String(port), BROWSER: "none", NEXT_TELEMETRY_DISABLED: "1" };
+    if (this.opts.preload) {
+      // Forward slashes: NODE_OPTIONS treats a backslash inside quotes as an escape.
+      const hook = `--require "${this.opts.preload.replace(/\\/g, "/")}"`;
+      env.NODE_OPTIONS = `${process.env.NODE_OPTIONS ?? ""} ${hook}`.trim();
+    }
+    log(`dev: ${pm} run dev on ${this.url}`);
+    let exited: number | null | undefined;
+    const child = this.spawn(pm === "npm" ? "npm run dev" : `${pm} dev`, env);
+    this.child = child;
+    child.once("exit", (code) => {
+      exited = code;
+      if (this.child !== child) return;
+      this.child = undefined;
+      log(`dev: exited with code ${code}`);
+      this.set(code === 0 || code === null ? "stopped" : "failed", code ? `The dev server stopped: ${this.lastLine()}` : undefined);
+    });
+
+    const deadline = Date.now() + (this.opts.bootTimeout ?? 120_000);
+    while (Date.now() < deadline) {
+      if (stale() || exited !== undefined) return;
+      if (await listening(this.url, 300)) {
+        if (!stale()) this.set("ready");
+        return;
+      }
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    if (!stale()) this.set("failed", "The dev server did not start in time");
+  }
+
+  private spawn(command: string, env: NodeJS.ProcessEnv): ChildProcess {
+    const child = spawn(command, {
+      cwd: this.opts.root,
+      env: { ...process.env, ...env },
+      shell: true,
+      windowsHide: true,
+      // Its own process group, so the whole tree can be stopped.
+      detached: process.platform !== "win32",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const onData = (chunk: Buffer): void => {
+      this.tail = (this.tail + chunk.toString("utf8")).slice(-4000);
+    };
+    child.stdout?.on("data", onData);
+    child.stderr?.on("data", onData);
+    return child;
+  }
+
+  private exec(command: string, env: NodeJS.ProcessEnv): Promise<number | null> {
+    return new Promise((resolve) => {
+      const child = this.spawn(command, env);
+      this.child = child;
+      child.once("error", () => resolve(1));
+      child.once("exit", (code) => {
+        if (this.child === child) this.child = undefined;
+        resolve(code);
+      });
+    });
+  }
+
+  private lastLine(): string {
+    const lines = this.tail.split(/\r?\n/).map((l) => l.replace(/\u001b\[[0-9;]*m/g, "").trim()).filter(Boolean);
+    return (lines.reverse().find((l) => /error|ERR|failed|cannot|not found/i.test(l)) ?? lines[0] ?? "no output").slice(0, 200);
+  }
+}
+
+function killTree(child: ChildProcess): Promise<void> {
+  return new Promise((resolve) => {
+    if (child.exitCode !== null || child.pid === undefined) {
+      resolve();
+      return;
+    }
+    const timer = setTimeout(resolve, 3000);
+    child.once("exit", () => {
+      clearTimeout(timer);
+      resolve();
+    });
+    try {
+      if (process.platform === "win32") spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true });
+      else process.kill(-child.pid, "SIGTERM");
+    } catch {
+      child.kill();
+    }
+  });
+}

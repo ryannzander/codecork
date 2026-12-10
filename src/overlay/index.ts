@@ -206,10 +206,10 @@ function main(): void {
     }
 
     const mode = answer.full ? "full" : "quick";
-    tracked.set(id, { el: target, info });
+    // Held here, not looked up: the badge outlives the task by a moment and must stay on its element.
+    const entry = { el: target, info };
+    tracked.set(id, entry);
     ui.badge(id, () => {
-      const entry = tracked.get(id);
-      if (!entry) return null;
       if (!entry.el.isConnected) entry.el = refind(entry.info) ?? entry.el;
       if (!entry.el.isConnected) return null;
       const r = entry.el.getBoundingClientRect();
