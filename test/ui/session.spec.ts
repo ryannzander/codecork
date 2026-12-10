@@ -607,9 +607,14 @@ test.describe("skills and tools", () => {
     const pane = app.chat(chat);
     await app.send(script([{ agent: { type: "Explore", description: "Look around", steps: [{ sleep: 400 }], report: "Seen." } }, { say: "ok" }]));
     await expect(pane.locator(".helper.running")).toHaveCount(1);
-    // Nothing spins or shimmers for someone who asked for stillness.
-    const moving = await pane.locator(".helper.running").evaluate((el) => el.getAnimations({ subtree: true }).filter((a) => a.playState === "running" && a.effect?.getTiming().iterations === Infinity).length);
-    expect(moving).toBe(0);
+    // Nothing spins or shimmers for someone who asked for stillness: what shows work going on only glows in place.
+    const moving = await pane.locator(".helper.running").evaluate((el) =>
+      el
+        .getAnimations({ subtree: true })
+        .filter((a) => a.playState === "running" && a.effect?.getTiming().iterations === Infinity)
+        .map((a) => (a as CSSAnimation).animationName),
+    );
+    expect(moving.filter((name) => name !== "glow")).toEqual([]);
     await app.idle(chat);
     // Readable in light: the card's name is dark, on a page that is light.
     const colours = await pane.locator(".helper .helper-name").evaluate((el) => {

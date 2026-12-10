@@ -106,7 +106,8 @@ function typing(target: EventTarget | null): boolean {
  * a shortcut must not close a tab or open a terminal behind it.
  */
 function dialogOpen(): boolean {
-  return typeof document !== "undefined" && !!document.querySelector(".backdrop");
+  // One that is fading away after being closed no longer counts: the next shortcut is not swallowed.
+  return typeof document !== "undefined" && !!document.querySelector(".backdrop:not([data-leaving])");
 }
 
 /** Hands a key event to the command bound to it. Returns true when one ran. */

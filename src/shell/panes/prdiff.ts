@@ -6,7 +6,7 @@
 import { getChunks, goToNextChunk, goToPreviousChunk, MergeView, unifiedMergeView } from "@codemirror/merge";
 import { Compartment, EditorState, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { baseName, dirName, h, iconBtn } from "../dom";
+import { baseName, dirName, focusAsked, h, iconBtn } from "../dom";
 import { isDark, languageNow, loadLanguage, setup } from "../editor/setup";
 import { icons } from "../icons";
 import type { PaneHandle, PaneView } from "../panes";
@@ -23,7 +23,7 @@ export function create(arg: string, pane: PaneHandle): PaneView {
   let sides: { before: string | null; after: string | null } | null = null;
   let unified: EditorView | null = null;
   let merge: MergeView | null = null;
-  let wantFocus = false;
+  let wantFocus: (() => boolean) | false = false;
 
   const darkness = new Compartment();
   const language = new Compartment();
@@ -102,7 +102,7 @@ export function create(arg: string, pane: PaneHandle): PaneView {
         for (const v of [unified, merge?.a, merge?.b]) v?.dispatch({ effects: language.reconfigure(ext) });
       });
     }
-    if (wantFocus) view.focus();
+    if (wantFocus && wantFocus()) view.focus();
     wantFocus = false;
   }
 
@@ -152,7 +152,7 @@ export function create(arg: string, pane: PaneHandle): PaneView {
     focus() {
       const view = current();
       if (view) view.focus();
-      else wantFocus = true;
+      else wantFocus = focusAsked();
     },
     shown() {
       for (const v of [unified, merge?.a, merge?.b]) v?.requestMeasure();

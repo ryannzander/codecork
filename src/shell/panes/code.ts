@@ -7,7 +7,7 @@ import { openSearchPanel } from "@codemirror/search";
 import { Annotation, Compartment, EditorSelection, EditorState, Prec, Text, Transaction, type Extension } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import type { FileContent, FilesApi, FilesChanged } from "../../host/services/files";
-import { baseName, dirName, h, iconBtn } from "../dom";
+import { baseName, dirName, focusAsked, h, iconBtn } from "../dom";
 import { flash, isDark, languageNow, loadLanguage, setup } from "../editor/setup";
 import { absolutePath, buffers, copyText, openChanges, positionKey, positions, rememberPlace, type OpenBuffer, type Place } from "../editor/tabs";
 import { revealInTree } from "../files";
@@ -59,7 +59,7 @@ export function create(file: string, pane: PaneHandle): PaneView {
   let view: EditorView | null = null;
   let disposed = false;
   let discarded = false;
-  let wantFocus = false;
+  let wantFocus: (() => boolean) | false = false;
   let loadSeq = 0;
 
   /** What is on disk, as far as this tab knows. */
@@ -314,7 +314,7 @@ export function create(file: string, pane: PaneHandle): PaneView {
       }
     }
     showWhere();
-    if (wantFocus) view.focus();
+    if (wantFocus && wantFocus()) view.focus();
     wantFocus = false;
     // The colours arrive a moment after the text the very first time a kind of file is opened.
     if (lang === undefined && !lean) {
@@ -619,7 +619,7 @@ export function create(file: string, pane: PaneHandle): PaneView {
     el,
     focus() {
       if (view) view.focus();
-      else wantFocus = true;
+      else wantFocus = focusAsked();
     },
     shown() {
       if (!view) return;

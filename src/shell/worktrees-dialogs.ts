@@ -97,7 +97,8 @@ function needsRepo(opts: CreateOptions): void {
 }
 
 export async function newWorktreeDialog(): Promise<void> {
-  if (document.querySelector(".wt-dialog")) return;
+  // One that is fading away after being closed does not count.
+  if (document.querySelector(".backdrop:not([data-leaving]) > .wt-dialog")) return;
   let opts: CreateOptions;
   try {
     opts = await worktrees.options();
@@ -280,7 +281,8 @@ const stillThere = (folder: string): void => toast(`Its folder could not be dele
 // ---- merging ---------------------------------------------------------------------------
 
 export async function mergeDialog(item: WorktreeInfo): Promise<void> {
-  if (document.querySelector(".wt-dialog")) return;
+  // One that is fading away after being closed does not count.
+  if (document.querySelector(".backdrop:not([data-leaving]) > .wt-dialog")) return;
   let p: MergePreview;
   try {
     p = await worktrees.mergePreview(item.path);
@@ -436,7 +438,8 @@ export async function mergeDialog(item: WorktreeInfo): Promise<void> {
 
 /** "Keep branch, remove worktree" and "Discard": says what would be lost before anything goes. */
 export async function removeFlow(item: WorktreeInfo, keepBranch: boolean): Promise<void> {
-  if (document.querySelector(".wt-dialog")) return;
+  // One that is fading away after being closed does not count.
+  if (document.querySelector(".backdrop:not([data-leaving]) > .wt-dialog")) return;
   let check: RemovalCheck;
   try {
     check = await worktrees.removal(item.path);

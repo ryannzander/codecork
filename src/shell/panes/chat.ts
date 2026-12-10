@@ -6,6 +6,7 @@ import { compact, elapsed, esc, frame, h } from "../dom";
 import { icons } from "../icons";
 import { markdown } from "../markdown";
 import { toast } from "../menu";
+import { arrive, reduced, swap } from "../motion";
 import type { PaneHandle, PaneKind, PaneView } from "../panes";
 import { app } from "../rpc";
 import { clearChat, sessionIcons } from "../session";
@@ -242,9 +243,10 @@ class ChatView implements PaneView {
     const next = this.itemNode(item);
     const prev = this.nodes.get(id);
     const scrolled = prev ? scrollsOf(prev) : undefined;
-    if (prev) prev.replaceWith(next);
+    if (prev) swap(prev, next, ".tools");
     else {
       this.inner.querySelector(".plan-cta")?.remove();
+      arrive(next);
       this.inner.append(next);
     }
     this.nodes.set(id, next);
@@ -288,7 +290,7 @@ class ChatView implements PaneView {
   private toBottom(smooth = false): void {
     this.stick = true;
     this.jump.hidden = true;
-    this.thread.scrollTo({ top: this.thread.scrollHeight, behavior: smooth ? "smooth" : "auto" });
+    this.thread.scrollTo({ top: this.thread.scrollHeight, behavior: smooth && !reduced() ? "smooth" : "auto" });
   }
 
   private tick(): void {

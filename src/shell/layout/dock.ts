@@ -10,6 +10,7 @@
 import { Emitter, h } from "../dom";
 import { icons } from "../icons";
 import { menu, toast, type MenuItem } from "../menu";
+import { boxOf, calm, depart, DUR, EASE, glide, halt, leave, ListMotion, play, type Box } from "../motion";
 import { iconOf, kindOf, split as splitId, type Badge, type PaneHandle, type PaneView } from "../panes";
 import * as tree from "./tree";
 import type { Layout, Side, Where, Zone } from "./tree";
@@ -26,6 +27,8 @@ interface Mounted {
   title: string;
   badge: Badge;
   shown: boolean;
+  /** It has been in front before: brought back, it is simply there (see `again` in render). */
+  seen?: boolean;
 }
 
 interface Frame {
@@ -33,6 +36,105 @@ interface Frame {
   tabs: HTMLElement;
   /** What the tab strip was last drawn from. */
   sig?: string;
+  /** Carries the tabs from one drawing of the strip to the next. */
+  motion: ListMotion;
+}
+
+/** Where everything on screen was, just before a change. */
+interface Picture {
+  frames: Map<string, Box>;
+  panes: Map<string, { box: Box; group: string }>;
+  max: string | null;
+}
+
+/** Something a change removed, kept on the page until it has been seen leaving. */
+interface Retired {
+  el: HTMLElement;
+  box: Box;
+}
+
+const near = (a: number, b: number): boolean => Math.abs(a - b) < 1.5;
+
+/** A journey: where it starts (or ends, for something leaving) and where it rests. */
+interface Trip {
+  far: Keyframe;
+  rest: Keyframe;
+}
+
+/**
+ * How a box that exists on only one side of a change comes or goes. A new pane has one edge the old
+ * layout did not have (where it split off from its neighbour), so it comes from the opposite edge:
+ * at the side of the dock it slides in whole, between two panes it is uncovered from its fixed edge.
+ * Nothing is squashed on the way. Returns the far end of that journey and the resting end.
+ */
+function trip(box: Box, others: Box[], dock: Box): Trip {
+  const edge = (v: number, across: boolean): boolean =>
+    near(v, across ? dock.x : dock.y) ||
+    near(v, across ? dock.x + dock.w : dock.y + dock.h) ||
+    others.some((o) =>
+      across
+        ? (near(o.x, v) || near(o.x + o.w, v)) && o.y < box.y + box.h - 1 && o.y + o.h > box.y + 1
+        : (near(o.y, v) || near(o.y + o.h, v)) && o.x < box.x + box.w - 1 && o.x + o.w > box.x + 1,
+    );
+  const left = !edge(box.x, true);
+  const right = !edge(box.x + box.w, true);
+  const top = !edge(box.y, false);
+  const bottom = !edge(box.y + box.h, false);
+  const slide = (x: number, y: number): Trip => ({ far: { transform: `translate(${x}px, ${y}px)` }, rest: { transform: "translate(0px, 0px)" } });
+  const wipe = (t: number, r: number, b: number, l: number): Trip => ({ far: { clipPath: `inset(${t}% ${r}% ${b}% ${l}%)` }, rest: { clipPath: "inset(0% 0% 0% 0%)" } });
+  if (left !== right && top === bottom) {
+    if (left && near(box.x + box.w, dock.x + dock.w)) return slide(box.w, 0);
+    if (right && near(box.x, dock.x)) return slide(-box.w, 0);
+    return left ? wipe(0, 0, 0, 100) : wipe(0, 100, 0, 0);
+  }
+  if (top !== bottom && left === right) {
+    if (top && near(box.y + box.h, dock.y + dock.h)) return slide(0, box.h);
+    if (bottom && near(box.y, dock.y)) return slide(0, -box.h);
+    return top ? wipe(100, 0, 0, 0) : wipe(0, 0, 100, 0);
+  }
+  // No single way in or out (the first pane, one swapped for another): it fades where it stands.
+  return { far: { opacity: 0, transform: "scale(.985)" }, rest: { opacity: 1, transform: "scale(1)" } };
+}
+
+/** From the box it had to the whole of the box it has: the corner travels, the rest is uncovered. Nothing is stretched. */
+function grown(from: Box, to: Box, solid: boolean): Keyframe[] {
+  // Solid, so that what it grows over does not show through it on the way.
+  const hold: Keyframe = solid ? { zIndex: 2, backgroundColor: "var(--bg)" } : { zIndex: 2 };
+  return [
+    {
+      transform: `translate(${from.x - to.x}px, ${from.y - to.y}px)`,
+      clipPath: `inset(0px ${Math.max(0, to.w - from.w)}px ${Math.max(0, to.h - from.h)}px 0px)`,
+      ...hold,
+    },
+    { transform: "translate(0px, 0px)", clipPath: "inset(0px 0px 0px 0px)", ...hold },
+  ];
+}
+
+/**
+ * A copy of a pane as it looked, for the moment it takes to leave. Closing a pane tears down what it
+ * showed straight away (an editor, a terminal), so the real thing would leave as an empty box.
+ */
+function copyOf(wrap: HTMLElement): HTMLElement {
+  const copy = wrap.cloneNode(true) as HTMLElement;
+  copy.removeAttribute("data-pane");
+  // A copied frame would load its page a second time.
+  for (const frame of copy.querySelectorAll("iframe")) {
+    frame.removeAttribute("src");
+    frame.removeAttribute("srcdoc");
+  }
+  // A copy starts scrolled to the top; it must show the lines the pane was showing.
+  const real = wrap.querySelectorAll<HTMLElement>("*");
+  const twin = copy.querySelectorAll<HTMLElement>("*");
+  const scrolled: [HTMLElement, number, number][] = [];
+  real.forEach((el, i) => {
+    if ((el.scrollTop || el.scrollLeft) && twin[i]) scrolled.push([twin[i]!, el.scrollTop, el.scrollLeft]);
+  });
+  wrap.after(copy);
+  for (const [el, top, left] of scrolled) {
+    el.scrollTop = top;
+    el.scrollLeft = left;
+  }
+  return copy;
 }
 
 export class Dock {
@@ -51,7 +153,13 @@ export class Dock {
   private readonly titles = new Map<string, string>();
   private readonly badges = new Map<string, Badge>();
   private readonly sashNodes = new Map<string, HTMLElement>();
-  private animateTimer: number | undefined;
+  /** While a change is being drawn with motion: what it removed, to be shown leaving. */
+  private retired: Map<string, Retired> | null = null;
+  private before: Picture | null = null;
+  /** How many moves are in flight; the dock carries `animate` while there are any. */
+  private flights = 0;
+  /** Where a tab was let go, so it settles into its slot from there. */
+  private readonly dropped = new Map<string, Box>();
 
   constructor() {
     this.el.append(this.framesEl, this.layer, this.sashEl, this.hint);
@@ -175,13 +283,119 @@ export class Dock {
       if (opts.focus) this.focusActive();
       return;
     }
+    // With motion: note where everything is, put it all in its new place at once, then carry each thing
+    // across with a transform. Nothing is laid out again while it moves.
+    const box = opts.animate && !calm() && this.el.isConnected ? boxOf(this.el) : null;
+    this.before = box && box.w > 1 && box.h > 1 ? this.picture() : null;
+    this.retired = this.before ? new Map() : null;
     this.layoutValue = next;
-    this.el.classList.toggle("animate", opts.animate);
-    clearTimeout(this.animateTimer);
-    if (opts.animate) this.animateTimer = window.setTimeout(() => this.el.classList.remove("animate"), 220);
     this.render();
+    if (this.before && box) this.carry(this.before, this.retired!, box, prev, next);
+    this.before = null;
+    this.retired = null;
     if (opts.focus) this.focusActive();
     this.changed.emit(next);
+  }
+
+  private picture(): Picture {
+    const frames = new Map<string, Box>();
+    for (const [id, frame] of this.frames) if (!frame.el.classList.contains("gone")) frames.set(id, boxOf(frame.el));
+    const panes = new Map<string, { box: Box; group: string }>();
+    for (const [pane, m] of this.mounted) if (m.shown) panes.set(pane, { box: boxOf(m.wrap), group: tree.groupOf(this.layoutValue, pane)?.id ?? "" });
+    return { frames, panes, max: this.layoutValue.max };
+  }
+
+  /** Counts a move in flight, so `animate` stays on the dock until the last one lands. */
+  private fly(anim: Animation | null | undefined): void {
+    if (!anim) return;
+    this.flights++;
+    this.el.classList.add("animate");
+    const land = (): void => {
+      if (--this.flights === 0) this.el.classList.remove("animate");
+    };
+    anim.finished.then(land, land);
+  }
+
+  /**
+   * Shows the change that was just made. Everything already has its new size: text takes its new
+   * shape at once and is never stretched. What moves is what changed place: tab strips and panes
+   * travel to where they now are, a new pane slides in or is uncovered, a closed one slides away
+   * over its neighbour, and a pane filling the window is uncovered outwards from where it was.
+   */
+  private carry(before: Picture, retired: Map<string, Retired>, dock: Box, was: Layout, now: Layout): void {
+    const groups = tree.groups(now);
+    const live = groups.filter((g) => now.max === null || now.max === g.id);
+    halt([...this.frames.values()].map((f) => f.el));
+    halt([...this.mounted.values()].flatMap((m) => [m.wrap, ...m.wrap.children]));
+    const after = new Map<string, Box>();
+    for (const g of live) after.set(g.id, boxOf(this.frames.get(g.id)!.el));
+    const maxing = was.max !== now.max;
+    const count = tree.groups(was).length;
+    // Closing is quicker than opening; filling the window or giving it back is the one large move.
+    const duration = maxing ? DUR.emph : groups.length > count ? DUR.move : groups.length < count ? DUR.std : DUR.move - 20;
+    const easing = EASE.move;
+    const old = [...before.frames.values()];
+    for (const g of live) {
+      const frame = this.frames.get(g.id)!;
+      const to = after.get(g.id)!;
+      const from = before.frames.get(g.id);
+      const wrap = this.mounted.get(g.active)?.wrap;
+      const shown = before.panes.get(g.active);
+      if (from && maxing && now.max === g.id) {
+        // Filling the window: its corner stays where it was and the rest of it is uncovered from there.
+        this.fly(play(frame.el, grown(from, to, true), { duration, easing }));
+        if (wrap) this.fly(play(wrap, grown(from, to, false), { duration, easing }));
+      } else if (from && maxing) {
+        // Giving the window back: it has its own size at once and travels home, corner first, as the others come up around it.
+        const home = (solid: boolean): Keyframe[] => grown({ ...to, x: from.x, y: from.y }, to, solid);
+        this.fly(play(frame.el, home(true), { duration, easing }));
+        if (wrap) this.fly(play(wrap, home(false), { duration, easing }));
+      } else if (from) {
+        this.fly(glide(frame.el, from, to, { duration, easing, scale: false }));
+        if (wrap && shown?.group === g.id) this.settle(wrap, shown.box, { duration, easing });
+      } else if (before.max !== null && now.max === null) {
+        // Back from behind a maximised pane: it was always there, so it only fades up.
+        this.fly(play(frame.el, [{ opacity: 0 }, { opacity: 1 }], { duration: DUR.std, easing: "ease-out" }));
+        if (wrap) this.fly(play(wrap, [{ opacity: 0 }, { opacity: 1 }], { duration: DUR.std, easing: "ease-out" }));
+      } else {
+        const { far, rest } = trip(to, old, dock);
+        this.fly(play(frame.el, [far, rest], { duration, easing }));
+        if (wrap) this.fly(play(wrap, [far, rest], { duration, easing }));
+      }
+    }
+    const fresh = [...after.values()];
+    for (const { el, box } of retired.values()) {
+      if (maxing && now.max !== null) {
+        // Covered by the pane that is filling the window.
+        el.classList.add("fading");
+        const anim = play(el, [{ visibility: "visible", opacity: 1 }, { visibility: "visible", opacity: 0 }], { duration: DUR.std, easing: "ease-out" });
+        const done = (): void => el.classList.remove("fading");
+        if (anim) anim.finished.then(done, done);
+        else done();
+        this.fly(anim);
+        continue;
+      }
+      // It leaves over the top of whatever has already taken its place.
+      const { far, rest } = trip(box, fresh, dock);
+      // Closed in front of another tab of its group: it goes quickly, so its text is not left hanging over the next one.
+      const swapped = "opacity" in far && fresh.some((b) => b.x <= box.x + 1 && b.y <= box.y + 1 && b.x + b.w >= box.x + box.w - 1 && b.y + b.h >= box.y + box.h - 1);
+      depart(el, [{ ...rest, zIndex: 3 }, { ...far, zIndex: 3 }], swapped ? { duration: DUR.exit, easing: EASE.exit } : { duration, easing });
+      this.fly(el.getAnimations().find((a) => a.id === "codecork-move"));
+    }
+  }
+
+  /** A pane that stayed in its group, now in a new box. */
+  private settle(wrap: HTMLElement, from: Box, opts: { duration: number; easing: string }): void {
+    const to = boxOf(wrap);
+    this.fly(glide(wrap, from, to, { ...opts, scale: false }));
+    // A picture of a page can stretch for a moment where words cannot, so the page fills its box all the way.
+    const picture = wrap.querySelector<HTMLElement>(".stage");
+    if (!picture) return;
+    const now = boxOf(picture);
+    const was = { x: from.x + (now.x - to.x), y: from.y + (now.y - to.y), w: from.w - (to.w - now.w), h: from.h - (to.h - now.h) };
+    if (was.w < 1 || was.h < 1) return;
+    // Its place is already carried by the pane around it; only its size is its own.
+    this.fly(glide(picture, { ...was, x: now.x, y: now.y }, now, opts));
   }
 
   private handle(pane: string): PaneHandle {
@@ -237,6 +451,9 @@ export class Dock {
   private render(): void {
     const l = this.layoutValue;
     const rects = tree.rects(l);
+    // A pane hidden behind one that fills the window stays in the place it has without it: it is covered there and
+    // uncovered there, and the page is the same whether it was just maximised or loaded that way.
+    const home = l.max !== null ? tree.rects({ ...l, max: null }) : rects;
     const all = tree.groups(l);
     const live = new Set(all.map((g) => g.id));
     this.el.classList.toggle("maxed", l.max !== null);
@@ -244,7 +461,9 @@ export class Dock {
 
     for (const [id, frame] of this.frames) {
       if (live.has(id)) continue;
-      frame.el.remove();
+      const box = this.before?.frames.get(id);
+      if (box && this.retired) this.retired.set(`group ${id}`, { el: frame.el, box });
+      else frame.el.remove();
       this.frames.delete(id);
     }
     for (const g of all) {
@@ -261,8 +480,16 @@ export class Dock {
           },
           { passive: false },
         );
-        const el = h("div", { class: "group enter", "data-group": g.id }, tabs);
-        frame = { el, tabs };
+        const el = h("div", { class: "group", "data-group": g.id }, tabs);
+        const motion = new ListMotion(tabs, {
+          axis: "x",
+          key: (tab) => (tab.classList.contains("tab") ? tab.dataset.pane : null),
+          active: ".tab.active",
+          ink: "tab-ink",
+          exits: true,
+          from: (pane) => this.dropped.get(pane),
+        });
+        frame = { el, tabs, motion };
         this.frames.set(g.id, frame);
         this.framesEl.append(el);
         el.addEventListener("pointerdown", () => this.apply(tree.focusGroup(this.layoutValue, g.id), { animate: false, focus: false }), true);
@@ -279,20 +506,26 @@ export class Dock {
           if ((e.target as HTMLElement).closest("button.tab-x, .tab-actions")) return;
           this.apply(tree.toggleMax(this.layoutValue, g.id), { animate: true, focus: true });
         });
-        requestAnimationFrame(() => el.classList.remove("enter"));
       }
-      place(frame.el, rects.get(g.id)!);
       frame.el.classList.toggle("focused", l.focus === g.id);
-      frame.el.classList.toggle("gone", l.max !== null && l.max !== g.id);
-      frame.el.classList.toggle("edge-left", (rects.get(g.id)?.x ?? 0) < 1e-6);
-      frame.el.classList.toggle("edge-top", (rects.get(g.id)?.y ?? 0) < 1e-6);
-      frame.el.classList.toggle("edge-right", (rects.get(g.id)?.x ?? 0) + (rects.get(g.id)?.w ?? 0) > 1 - 1e-6);
+      const gone = l.max !== null && l.max !== g.id;
+      // Hidden behind a pane that is filling the window: it stays drawn, where it was, while that pane grows over it.
+      const box = gone && !frame.el.classList.contains("gone") ? this.before?.frames.get(g.id) : undefined;
+      if (box && this.retired) this.retired.set(`group ${g.id}`, { el: frame.el, box });
+      frame.el.classList.toggle("gone", gone);
+      const at = (gone ? home : rects).get(g.id)!;
+      place(frame.el, at);
+      frame.el.classList.toggle("edge-left", at.x < 1e-6);
+      frame.el.classList.toggle("edge-top", at.y < 1e-6);
+      frame.el.classList.toggle("edge-right", at.x + at.w > 1 - 1e-6);
     }
 
     // Panes: make the visible ones, place them, drop the closed ones.
     const present = new Set(tree.panes(l));
     for (const [pane, m] of this.mounted) {
       if (present.has(pane)) continue;
+      const shown = this.before?.panes.get(pane);
+      if (shown && this.retired) this.retired.set(`pane ${pane}`, { el: copyOf(m.wrap), box: shown.box });
       try {
         m.view?.dispose?.();
       } catch (err) {
@@ -305,8 +538,8 @@ export class Dock {
       this.closed.emit(pane);
     }
     for (const g of all) {
-      const rect = rects.get(g.id)!;
       const hiddenGroup = l.max !== null && l.max !== g.id;
+      const rect = (hiddenGroup ? home : rects).get(g.id)!;
       for (const pane of g.tabs) {
         const active = g.active === pane && !hiddenGroup;
         // A tab that has never been looked at costs nothing until it is.
@@ -316,8 +549,23 @@ export class Dock {
         if (!active && m.shown) {
           m.shown = false;
           m.view?.hidden?.();
+          // Covered by a pane that is filling the window: it fades under it instead of vanishing.
+          const shown = hiddenGroup ? this.before?.panes.get(pane) : undefined;
+          if (shown && this.retired && this.before?.max === null) this.retired.set(`pane ${pane}`, { el: m.wrap, box: shown.box });
         }
         place(m.wrap, rect);
+        if (active && !m.wrap.classList.contains("active")) {
+          // Brought back to the front, what is inside it does not arrive a second time: only the pane
+          // as a whole fades up. Back from behind a pane that filled the window, not even that, since
+          // the pane is carried as one piece.
+          if (m.seen && !calm()) {
+            const back = this.before?.max != null && l.max === null;
+            const marks = back ? ["again", "whole"] : ["again"];
+            m.wrap.classList.add(...marks);
+            requestAnimationFrame(() => requestAnimationFrame(() => m.wrap.classList.remove(...marks)));
+          }
+          m.seen = true;
+        }
         m.wrap.classList.toggle("active", active);
         m.wrap.classList.toggle("focused", active && l.focus === g.id);
         if (active !== m.shown) {
@@ -398,8 +646,21 @@ export class Dock {
           onclick: () => this.apply(tree.toggleMax(this.layoutValue, g.id), { animate: true, focus: true }),
         }),
       );
-      frame.tabs.replaceChildren(...nodes, h("div", { class: "tab-fill" }), multi ? actions : "");
-      frame.tabs.querySelector<HTMLElement>(".tab.active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+      // Tabs that stay slide to their new places, a new one arrives, a closed one fades where it was,
+      // and the highlight glides to the tab now in front.
+      const strip: HTMLElement[] = [...nodes, h("div", { class: "tab-fill" }), ...(multi ? [actions] : [])];
+      const draw = (): void => {
+        frame.tabs.replaceChildren(...strip);
+        frame.tabs.querySelector<HTMLElement>(".tab.active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+      };
+      // The same tabs in the same places (only a badge came on or went off): nothing to carry, nothing to measure.
+      if (frame.motion.unchanged(strip)) {
+        frame.motion.quietly(draw);
+        continue;
+      }
+      frame.motion.read();
+      draw();
+      frame.motion.play();
     }
   }
 
@@ -494,6 +755,8 @@ export class Dock {
     let dragging = false;
     let ghost: HTMLElement | null = null;
     let target: { group: string; zone: Zone; index?: number } | null = null;
+    // The room the tab takes in a strip: its own width and the gap beside it.
+    const room = tab.offsetWidth + 2;
 
     const onMove = (ev: PointerEvent): void => {
       if (!dragging) {
@@ -504,22 +767,33 @@ export class Dock {
         this.el.classList.add("dragging");
         document.body.classList.add("dragging-tab");
       }
+      // The strip may have been redrawn under the pointer (a title changed): the tab stays out of sight while it is held.
+      this.tabOf(pane)?.classList.add("held");
       ghost!.style.transform = `translate(${ev.clientX + 12}px, ${ev.clientY + 14}px)`;
       target = this.dropTarget(ev.clientX, ev.clientY, pane);
       this.showHint(target);
+      this.part(pane, target, room);
     };
     const finish = (commit: boolean): void => {
       window.removeEventListener("pointermove", onMove, true);
       window.removeEventListener("pointerup", onUp, true);
       window.removeEventListener("pointercancel", onCancel, true);
       window.removeEventListener("keydown", onKey, true);
-      ghost?.remove();
       this.hint.hidden = true;
       this.el.classList.remove("dragging");
       document.body.classList.remove("dragging-tab");
+      const landing = dragging && commit && target?.index !== undefined;
+      // Dropped between tabs, the tab itself carries on from under the pointer; anywhere else the picture of it fades.
+      if (ghost && landing && !calm()) this.dropped.set(pane, boxOf(ghost));
+      if (ghost && !landing) leave(ghost);
+      else ghost?.remove();
       if (dragging && commit && target) {
         this.apply(tree.move(this.layoutValue, pane, target.group, target.zone, target.index), { animate: true, focus: true });
       }
+      this.dropped.clear();
+      // Strips that were not redrawn close ranks again.
+      this.part(pane, null, room);
+      this.tabOf(pane)?.classList.remove("held");
     };
     const onUp = (): void => finish(true);
     const onCancel = (): void => finish(false);
@@ -537,6 +811,35 @@ export class Dock {
     void tab;
   }
 
+  private tabOf(pane: string): HTMLElement | null {
+    for (const frame of this.frames.values()) for (const t of frame.tabs.querySelectorAll<HTMLElement>(".tab:not(.ghost)")) if (t.dataset.pane === pane) return t;
+    return null;
+  }
+
+  /**
+   * While a tab is held, the others get out of its way: the strip it came from closes up, and the
+   * strip under the pointer opens a space where it would land. Only transforms: the tabs' real
+   * places (which the drop is worked out from) do not change.
+   */
+  private part(pane: string, target: { group: string; index?: number } | null, room: number): void {
+    const still = calm();
+    for (const [id, frame] of this.frames) {
+      const tabs = [...frame.tabs.querySelectorAll<HTMLElement>(".tab:not(.ghost)")];
+      const from = tabs.findIndex((t) => t.dataset.pane === pane);
+      const to = target && target.group === id && target.index !== undefined ? target.index : -1;
+      const held = !!target && from >= 0 && tabs[from]!.classList.contains("held");
+      tabs.forEach((t, i) => {
+        let x = 0;
+        if (!still && i !== from) {
+          if (held && i > from) x -= room;
+          if (to >= 0 && i >= to) x += room;
+        }
+        const value = x ? `translateX(${x}px)` : "";
+        if (t.style.transform !== value) t.style.transform = value;
+      });
+    }
+  }
+
   /** What dropping at a point would do: which group, and whether as a tab or as a split on one side. */
   private dropTarget(x: number, y: number, pane: string): { group: string; zone: Zone; index?: number } | null {
     const l = this.layoutValue;
@@ -546,12 +849,13 @@ export class Dock {
       const r = frame.el.getBoundingClientRect();
       if (x < r.left || x > r.right || y < r.top || y > r.bottom) continue;
       if (y - r.top <= TAB_H) {
-        // Over the tab strip: drop between tabs.
-        const tabs = [...frame.tabs.querySelectorAll<HTMLElement>(".tab")];
+        // Over the tab strip: drop between tabs. Measured from where the tabs really are, not from where
+        // they have moved to out of the way, or the answer would change as they move.
+        const tabs = [...frame.tabs.querySelectorAll<HTMLElement>(".tab:not(.ghost)")];
+        const base = frame.tabs.getBoundingClientRect().left - frame.tabs.scrollLeft;
         let index = tabs.length;
         for (let i = 0; i < tabs.length; i++) {
-          const t = tabs[i]!.getBoundingClientRect();
-          if (x < t.left + t.width / 2) {
+          if (x < base + tabs[i]!.offsetLeft + tabs[i]!.offsetWidth / 2) {
             index = i;
             break;
           }
@@ -585,8 +889,10 @@ export class Dock {
     let height = r.height - TAB_H;
     this.hint.classList.toggle("line", target.index !== undefined);
     if (target.index !== undefined) {
-      const tabs = [...frame.tabs.querySelectorAll<HTMLElement>(".tab")];
-      const at = tabs[target.index]?.getBoundingClientRect().left ?? tabs[tabs.length - 1]?.getBoundingClientRect().right ?? r.left;
+      const tabs = [...frame.tabs.querySelectorAll<HTMLElement>(".tab:not(.ghost)")];
+      const base = frame.tabs.getBoundingClientRect().left - frame.tabs.scrollLeft;
+      const lastTab = tabs[tabs.length - 1];
+      const at = tabs[target.index] ? base + tabs[target.index]!.offsetLeft : lastTab ? base + lastTab.offsetLeft + lastTab.offsetWidth : r.left;
       left = at - 1;
       top = r.top + 6;
       width = 2;

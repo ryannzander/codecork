@@ -37,6 +37,19 @@ export function swapKeeping(list: HTMLElement, ...children: Child[]): void {
   target.focus({ preventScroll: true });
 }
 
+/**
+ * For a pane that is asked to take the keyboard before it has loaded. Call it when asked; the function it gives
+ * back says, once the pane is ready, whether the keyboard is still where it was (or nowhere). If the person has
+ * moved on to something else in the meantime, what loads late must not pull them back.
+ */
+export function focusAsked(): () => boolean {
+  const from = document.activeElement;
+  return () => {
+    const now = document.activeElement;
+    return !now || now === document.body || now === from;
+  };
+}
+
 export function iconBtn(icon: string, title: string, onclick: (e: MouseEvent) => void, cls = ""): HTMLButtonElement {
   return h("button", { class: `icon-btn ${cls}`.trim(), type: "button", title, "aria-label": title, html: icon, onclick });
 }

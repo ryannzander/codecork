@@ -14,6 +14,9 @@ beforeAll(async () => {
   const el = (): Record<string, unknown> => ({ append: nothing, addEventListener: nothing, setAttribute: nothing, classList: { add: nothing, remove: nothing, toggle: nothing }, style: {}, dataset: {} });
   vi.stubGlobal("window", { __BOOT__: { state: { platform: "linux", settings: {}, project: null, chats: [], projects: [], rules: [], queues: {} }, ui: {}, token: "" }, addEventListener: nothing, setTimeout, clearTimeout, matchMedia: () => ({ matches: false, addEventListener: nothing }), location: { protocol: "http:", host: "127.0.0.1" } });
   vi.stubGlobal("document", { createElement: el, addEventListener: nothing, documentElement: el(), body: el(), querySelector: () => null, querySelectorAll: () => [] });
+  // The motion module starts its bookkeeping when it loads: a frame to wait for, and a watch on the page.
+  vi.stubGlobal("requestAnimationFrame", nothing);
+  vi.stubGlobal("MutationObserver", class { observe = nothing; disconnect = nothing; });
   slash = await import("../../src/shell/slash");
 });
 

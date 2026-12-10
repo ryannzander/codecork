@@ -2,6 +2,7 @@
 import { all as allCommands, comboOf, get as getCommand, normalize, pretty, run } from "./commands";
 import { baseName, debounce, dirName, fuzzy, h } from "./dom";
 import { icons } from "./icons";
+import { leave, settleHeight } from "./motion";
 import { call } from "./rpc";
 import { openProject } from "./rail";
 import { state } from "./store";
@@ -34,7 +35,7 @@ export function openPalette(mode: PaletteMode = "all"): void {
   const restore = document.activeElement as HTMLElement | null;
 
   const done = (then?: () => void): void => {
-    backdrop.remove();
+    leave(backdrop);
     close = null;
     // The keyboard goes back to where it was first: a command that does not move it then leaves it there,
     // instead of nowhere.
@@ -111,7 +112,10 @@ export function openPalette(mode: PaletteMode = "all"): void {
         ),
       );
     });
+    // A shorter or longer list of results eases to its new height instead of jumping.
+    const height = list.offsetHeight;
     list.replaceChildren(...(nodes.length ? nodes : [h("div", { class: "empty" }, emptyText)]));
+    settleHeight(list, height);
     list.querySelector(".item.on")?.scrollIntoView({ block: "nearest" });
   };
 

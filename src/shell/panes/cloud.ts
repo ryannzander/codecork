@@ -8,7 +8,7 @@
  */
 import type { CloudProblem, CloudSession } from "../../host/services/cloud";
 import { chipNode, chipOf, cloud, cloudChanged, cloudStatus, errorText, load, openInBrowser, openLink, sessionMenuItems, sessionOf } from "../cloud";
-import { h, iconBtn } from "../dom";
+import { focusAsked, h, iconBtn } from "../dom";
 import { icons } from "../icons";
 import { menu, toast } from "../menu";
 import type { PaneHandle, PaneView } from "../panes";
@@ -31,7 +31,7 @@ export function create(id: string, pane: PaneHandle): PaneView {
   let visible = false;
   let disposed = false;
   let timer: number | undefined;
-  let wantFocus = false;
+  let wantFocus: (() => boolean) | false = false;
 
   const fail = (err: unknown): void => toast(errorText(err), { bad: true });
   /** Runs an action from the strip; what goes wrong is said in a toast by the action itself. */
@@ -162,7 +162,7 @@ export function create(id: string, pane: PaneHandle): PaneView {
       inner = chatPane.create(r.chat, pane);
       body.replaceChildren(inner.el);
       if (visible) inner.shown?.();
-      if (wantFocus) inner.focus?.();
+      if (wantFocus && wantFocus()) inner.focus?.();
     }
     render();
     // The tab was hidden while the answer was on its way: the host must not keep streaming for nobody.
@@ -194,7 +194,7 @@ export function create(id: string, pane: PaneHandle): PaneView {
   return {
     el,
     focus: () => {
-      wantFocus = true;
+      wantFocus = inner ? false : focusAsked();
       inner?.focus?.();
     },
     shown: () => {

@@ -7,7 +7,7 @@ import { getChunks, getOriginalDoc, goToNextChunk, goToPreviousChunk, MergeView,
 import { Annotation, Compartment, EditorState, type Extension, type Text } from "@codemirror/state";
 import { EditorView, type ViewUpdate } from "@codemirror/view";
 import type { FilesApi, FilesChanged } from "../../host/services/files";
-import { baseName, dirName, h, iconBtn } from "../dom";
+import { baseName, dirName, focusAsked, h, iconBtn } from "../dom";
 import { isDark, languageNow, loadLanguage, setup } from "../editor/setup";
 import { icons } from "../icons";
 import { toast } from "../menu";
@@ -87,7 +87,7 @@ export function create(file: string, pane: PaneHandle): PaneView {
   let merge: MergeView | null = null;
   let loading = false;
   let loadAgain = false;
-  let wantFocus = false;
+  let wantFocus: (() => boolean) | false = false;
 
   const darkness = new Compartment();
   const language = new Compartment();
@@ -234,7 +234,7 @@ export function create(file: string, pane: PaneHandle): PaneView {
         for (const v of [unified, merge?.a, merge?.b]) v?.dispatch({ effects: language.reconfigure(ext) });
       });
     }
-    if (wantFocus) view.focus();
+    if (wantFocus && wantFocus()) view.focus();
     wantFocus = false;
   }
 
@@ -397,7 +397,7 @@ export function create(file: string, pane: PaneHandle): PaneView {
       }
       const view = current();
       if (view) view.focus();
-      else wantFocus = true;
+      else wantFocus = focusAsked();
     },
     shown() {
       for (const v of [unified, merge?.a, merge?.b]) v?.requestMeasure();

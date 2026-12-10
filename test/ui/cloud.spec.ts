@@ -210,7 +210,8 @@ test.describe("cloud sessions", () => {
 
     // Open locally: its branch, checked out here.
     await changes.locator(".btn.primary").click();
-    await app.page.locator(".dialog .btn.primary", { hasText: "Check out" }).click();
+    // By role: the dialog just closed is still fading out, and a picture of its button is not a button.
+    await app.page.getByRole("alertdialog").getByRole("button", { name: "Check out", exact: true }).click();
     await expect(app.page.locator(".toast", { hasText: "Now on claude/add-login-x1" })).toBeVisible();
     expect(git(c.dir, "branch", "--show-current").trim()).toBe("claude/add-login-x1");
     expect(fs.existsSync(path.join(c.dir, "login.html"))).toBe(true);

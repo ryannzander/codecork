@@ -7,7 +7,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Terminal } from "@xterm/xterm";
 import { comboOf } from "../commands";
-import { debounce, h, iconBtn } from "../dom";
+import { debounce, focusAsked, h, iconBtn } from "../dom";
 import { icons } from "../icons";
 import { menu, toast } from "../menu";
 import type { PaneHandle, PaneView } from "../panes";
@@ -53,7 +53,7 @@ class LogsView implements PaneView {
   private readonly sizes: ResizeObserver;
   private mounted = false;
   private disposed = false;
-  private wantFocus = false;
+  private wantFocus: (() => boolean) | false = false;
   /** Keep the newest line in view. Scrolling up switches it off; scrolling back down, or the button, switches it on. */
   private follow = true;
   /** The user is in the middle of scrolling: the view is theirs until that has been looked at. */
@@ -160,13 +160,13 @@ class LogsView implements PaneView {
     if (!this.mounted) {
       this.mounted = true;
       this.xterm.open(this.screen);
-      if (this.wantFocus) this.xterm.focus();
+      if (this.wantFocus && this.wantFocus()) this.xterm.focus();
     }
     this.fitNow();
   }
 
   focus(): void {
-    this.wantFocus = true;
+    this.wantFocus = this.mounted ? false : focusAsked();
     if (this.mounted) this.xterm.focus();
   }
 

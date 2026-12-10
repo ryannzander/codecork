@@ -44,6 +44,8 @@ export interface AppSettings {
   keepRunning: boolean;
   /** Where git worktrees for parallel chats are made; empty means a folder inside the app's own data. */
   worktreesFolder: string;
+  /** Leave out movement in the interface: follow the system's setting, always, or never. */
+  reduceMotion: "system" | "on" | "off";
 }
 
 export function defaultSettings(): AppSettings {
@@ -69,6 +71,7 @@ export function defaultSettings(): AppSettings {
     launchAtLogin: false,
     keepRunning: true,
     worktreesFolder: "",
+    reduceMotion: "system",
   };
 }
 
@@ -101,6 +104,7 @@ export function sanitize(raw: unknown, base: AppSettings = defaultSettings()): A
   pick("modifier", MODIFIERS);
   pick("theme", ["dark", "light", "system"] as const);
   pick("voiceModel", ["tiny", "base", "small"] as const);
+  pick("reduceMotion", ["system", "on", "off"] as const);
   bool("quickCrop");
   bool("stamping");
   bool("notify");

@@ -6,6 +6,12 @@
  *   npm run test:ui                      everything
  *   npm run test:ui -- window            one file
  *   MONKEY_SEEDS=1,2,3 npm run test:ui -- monkey
+ *   UI_MOTION=1 npm run test:ui          everything, with animations on
+ *
+ * Motion: by default the browser asks for reduced motion, so the app puts things in place at once
+ * and no test meets an element half way somewhere. The specs that are about motion (motion.spec.ts,
+ * boot.spec.ts) turn it back on for themselves. UI_MOTION=1 is the one switch that runs every spec
+ * with animations playing; tests wait with `app.rest()` / `app.settled()`, never with a sleep.
  */
 import * as os from "node:os";
 import * as path from "node:path";
@@ -34,5 +40,6 @@ export default defineConfig({
     actionTimeout: 8_000,
     navigationTimeout: 15_000,
     permissions: ["clipboard-read", "clipboard-write"],
+    contextOptions: { reducedMotion: process.env.UI_MOTION === "1" ? "no-preference" : "reduce" },
   },
 });

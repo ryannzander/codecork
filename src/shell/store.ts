@@ -130,6 +130,16 @@ export function save(key: string, value: unknown): void {
   window.setTimeout(cool, WRITE_GAP);
 }
 
+// A reload asks for the next page, saved state included, before this one is hidden: what is still
+// waiting has to leave before that request does, while the socket is up.
+window.addEventListener("beforeunload", () => {
+  for (const [key, slot] of pending) {
+    if (!slot.dirty) continue;
+    slot.dirty = false;
+    write(key, slot.value);
+  }
+});
+
 // A websocket message sent while the page unloads is often dropped, so what is still waiting goes
 // in a request the browser finishes by itself; the socket is the fallback.
 window.addEventListener("pagehide", () => {

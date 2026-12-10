@@ -13,7 +13,7 @@
  * still running, and every couple of minutes otherwise.
  */
 import type { PrCheck, PrComment, PrContext, PrDetail, PrFile, PrThread } from "../../host/services/pr";
-import { ago, baseName, dirName, elapsed, h, iconBtn } from "../dom";
+import { ago, baseName, dirName, elapsed, focusAsked, h, iconBtn } from "../dom";
 import { icons } from "../icons";
 import { markdown } from "../markdown";
 import { confirm, menu, toast, type MenuItem } from "../menu";
@@ -43,7 +43,7 @@ export function create(arg: string, pane: PaneHandle): PaneView {
   let loadedAt = 0;
   let disposed = false;
   let tab: Tab = "talk";
-  let wantFocus = false;
+  let wantFocus: (() => boolean) | false = false;
 
   /** Text being typed, by where it is being typed, so a refresh does not lose it. */
   const drafts = new Map<string, string>();
@@ -669,8 +669,9 @@ export function create(arg: string, pane: PaneHandle): PaneView {
       body.querySelector<HTMLElement>(`[data-file="${CSS.escape(file)}"]`)?.scrollIntoView({ block: "start" });
     }
     if (wantFocus) {
+      const still = wantFocus();
       wantFocus = false;
-      tabsBar.querySelector<HTMLElement>(".on")?.focus();
+      if (still) tabsBar.querySelector<HTMLElement>(".on")?.focus();
     }
   }
 
@@ -727,7 +728,7 @@ export function create(arg: string, pane: PaneHandle): PaneView {
     focus() {
       const on = tabsBar.querySelector<HTMLElement>(".on");
       if (on) on.focus();
-      else wantFocus = true;
+      else wantFocus = focusAsked();
     },
     shown() {
       if (pr && Date.now() - loadedAt > 30_000) void load();

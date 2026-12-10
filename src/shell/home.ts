@@ -4,6 +4,7 @@ import { createComposer, type Composer } from "./composer";
 import { ago, h, iconBtn } from "./dom";
 import { icons } from "./icons";
 import { menu, toast } from "./menu";
+import { leave } from "./motion";
 import type { DirListing } from "./protocol";
 import { app } from "./rpc";
 import { openProject } from "./rail";
@@ -46,7 +47,7 @@ function folderDialog(): Promise<string | null> {
     const pathInput = h("input", { type: "text", spellcheck: "false", "aria-label": "Folder" });
     const list = h("div", { class: "folder-list" });
     const done = (value: string | null): void => {
-      backdrop.remove();
+      leave(backdrop);
       resolve(value);
     };
     let asked = 0;
