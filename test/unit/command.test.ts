@@ -224,8 +224,9 @@ describe("which ports a command is listening on", () => {
   });
 
   it.skipIf(WINDOWS)("asks the system about such a process: one that ended while its parent never looked", async () => {
-    // The shell starts a child that ends at once, then becomes `sleep`, which will never collect it.
-    const parent = spawn("sh", ["-c", "true & echo $!; exec sleep 30"], { stdio: ["ignore", "pipe", "ignore"] });
+    // The shell starts a child and then becomes `sleep`, which will never collect it. The child ends a second
+    // later: one that ended before the shell had changed into `sleep` could still be collected by the shell.
+    const parent = spawn("sh", ["-c", "sleep 1 & echo $!; exec sleep 30"], { stdio: ["ignore", "pipe", "ignore"] });
     try {
       let out = "";
       parent.stdout.on("data", (d: Buffer) => (out += d.toString()));
