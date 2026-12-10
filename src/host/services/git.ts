@@ -57,6 +57,8 @@ export interface GitStatus {
   defaultBranch: string | null;
   merging: boolean;
   rebasing: boolean;
+  /** The branch a rebase in progress will end on; git itself reports no branch until it is done. */
+  rebaseBranch?: string;
   files: GitFile[];
   /** More files changed than are listed. */
   truncated?: boolean;
@@ -179,15 +181,16 @@ class GitFailure extends Error {
   }
 }
 
-function gitEnv(): NodeJS.ProcessEnv {
+function gitEnv(paths: boolean): NodeJS.ProcessEnv {
   return {
     ...process.env,
     // Never wait for a password or a passphrase nobody can type.
     GIT_TERMINAL_PROMPT: "0",
     // Reading the status must not rewrite the index: that would wake the watcher, and block a commit running next to it.
     GIT_OPTIONAL_LOCKS: "0",
-    // A file called "*.ts" or ":(top)x" is that file, not a pattern.
-    GIT_LITERAL_PATHSPECS: "1",
+    // A file called "*.ts" or ":(top)x" is that file, not a pattern. Only where paths are passed: commands that
+    // build pathspecs of their own (stash with untracked files) go wrong with this set.
+    ...(paths ? { GIT_LITERAL_PATHSPECS: "1" } : {}),
     // Messages are matched below, so they have to be in English.
     LC_ALL: "en_US.UTF-8",
     LANG: "en_US.UTF-8",
@@ -202,7 +205,8 @@ function gitEnv(): NodeJS.ProcessEnv {
 function run(args: string[], opts: RunOptions): Promise<RunResult> {
   return new Promise((resolve, reject) => {
     const max = opts.max ?? MAX_OUTPUT;
-    const child = spawn("git", args, { cwd: opts.cwd, env: gitEnv(), windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+    const dashes = args.indexOf("--");
+    const child = spawn("git", args, { cwd: opts.cwd, env: gitEnv(dashes >= 0 && dashes < args.length - 1), windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
     const chunks: Buffer[] = [];
     let size = 0;
     let stderr = "";
@@ -640,6 +644,17 @@ export function gitService(app: App): Service {
     }
 
     const has = (name: string): boolean => fs.existsSync(path.join(found.gitDir, name));
+    const rebasing = has("rebase-merge") || has("rebase-apply");
+    let rebaseBranch = "";
+    if (rebasing) {
+      for (const dir of ["rebase-merge", "rebase-apply"]) {
+        try {
+          rebaseBranch ||= fs.readFileSync(path.join(found.gitDir, dir, "head-name"), "utf8").trim().replace(/^refs\/heads\//, "");
+        } catch {
+          // Only one of the two folders exists, depending on how the rebase runs.
+        }
+      }
+    }
     return {
       repo: true,
       branch: parsed.branch,
@@ -652,7 +667,8 @@ export function gitService(app: App): Service {
       ...(github ? { github } : {}),
       defaultBranch,
       merging: has("MERGE_HEAD"),
-      rebasing: has("rebase-merge") || has("rebase-apply"),
+      rebasing,
+      ...(rebaseBranch && rebaseBranch !== "detached HEAD" ? { rebaseBranch } : {}),
       files,
       ...(truncated ? { truncated } : {}),
     };

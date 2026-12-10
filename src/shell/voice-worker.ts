@@ -156,7 +156,6 @@ async function load(model: ModelSize, test?: TestSwitch): Promise<void> {
         await new Promise((r) => setTimeout(r, test.download!.ms / steps));
         scope.postMessage({ type: "progress", loaded: (test.download!.bytes * i) / steps, total: test.download!.bytes });
       }
-      await new Promise((r) => setTimeout(r, test.delay ?? 50));
       if (test.fail) throw new Failure(test.fail, `test ${test.fail}`);
       recognise = testRecogniser(test);
       scope.postMessage({ type: "ready", model, device: "test" });

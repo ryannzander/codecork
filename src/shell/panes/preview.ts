@@ -167,6 +167,14 @@ class PreviewView implements PaneView {
   private render(): void {
     const p = state.preview;
     const ready = p.state === "ready" && !!p.origin;
+    // Another project: drop the old page at once, or it sits behind the veil retrying a server that is gone.
+    if (this.origin && p.origin !== this.origin) {
+      this.origin = "";
+      this.path = "/";
+      this.addr.value = "/";
+      this.frame.src = "about:blank";
+      this.wasReady = false;
+    }
     if (ready && (this.origin !== p.origin || !this.wasReady)) {
       this.origin = p.origin;
       this.frame.src = this.origin + this.path;

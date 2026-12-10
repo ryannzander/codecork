@@ -1,1 +1,14 @@
-/* voice */
+/* Dictation: the microphone button while it listens, and while the speech model downloads. */
+
+/* Listening: steady red, with a halo that swells with the voice (--level runs from 0 to 1). */
+.mic.on { animation: none; box-shadow: 0 0 0 calc(1.5px + var(--level, 0) * 5px) color-mix(in srgb, var(--red) 32%, transparent); transition: box-shadow .09s linear; }
+.mic.on:hover { background: color-mix(in srgb, var(--red) 88%, #000); color: #fff; }
+
+/* The pointer resting on the button must not bring the icon back over the spinner. */
+.icon-btn.mic.loading:hover { color: transparent; }
+
+/* Downloading: the spinner becomes a dial that fills (--progress runs from 0 to 1). */
+.mic.loading.fetching::after { inset: 5px; border: 0; animation: none; background: conic-gradient(var(--text-2) calc(var(--progress, 0) * 1turn), var(--border-2) 0);
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 2px)); mask: radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 2px)); }
+.mic.fetching::before { content: attr(data-note); position: absolute; right: -34px; bottom: calc(100% + 10px); padding: 5px 9px; border-radius: 7px; white-space: nowrap; pointer-events: none;
+  font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; color: var(--text-2); background: var(--pop); border: 1px solid var(--border-2); box-shadow: var(--shadow); animation: pop .14s var(--ease); }

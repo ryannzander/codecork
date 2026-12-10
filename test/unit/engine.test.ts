@@ -7,7 +7,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { Engine, FakeLog, PAGE, alive, config, script, sleep, waitFor } from "../fixtures/harness";
+import { ClaudeProcess } from "../../src/core/claude/process";
+import { Engine, FakeLog, PAGE, alive, config, script, sleep, strayKills, tmp, waitFor } from "../fixtures/harness";
 
 const log = new FakeLog();
 const flag = FakeLog.flag;
@@ -1133,6 +1134,30 @@ describe("a CLI that is not there", () => {
     } finally {
       e.dispose();
     }
+  });
+
+  it("never sends a signal for a CLI that could not be started", async () => {
+    // Until Node reports the failed start, the child has no process id, and a signal for it would go to whatever
+    // number its empty handle holds. The harness catches any such signal instead of letting it out.
+    const before = strayKills.length;
+    const proc = new ClaudeProcess({ command: "/definitely/not/claude", cwd: tmp(), model: "sonnet", scratch: tmp(), tools: "" });
+    proc.kill();
+    proc.kill();
+    await proc.ready.catch(() => undefined);
+    proc.kill();
+    expect(proc.exited).toBe(true);
+
+    // The same through the engine: spare processes started and thrown away again before their failure is known.
+    const e = await Engine.start({ claudeCommand: "/definitely/not/claude" });
+    e.tasks.refresh();
+    e.tasks.refresh();
+    const run = e.begin("gone", [{ say: "x" }]);
+    e.tasks.stopChat("gone");
+    e.tasks.closeChat("gone");
+    e.dispose();
+    await run.done.catch(() => undefined);
+    await sleep(30);
+    expect(strayKills.slice(before)).toEqual([]);
   });
 });
 

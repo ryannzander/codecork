@@ -1,1 +1,41 @@
-/* files */
+/* ---- files view --------------------------------------------------------------- */
+.files-head { display: flex; align-items: center; gap: 2px; flex: none; margin-bottom: 4px; }
+.files-filter { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 4px 0 8px; border-radius: 7px; background: var(--surface); border: 1px solid transparent;
+  color: var(--text-3); cursor: text; }
+.files-filter:focus-within { border-color: var(--border-2); }
+.files-filter svg { width: 14px; height: 14px; }
+.files-filter input { all: unset; flex: 1; min-width: 0; font-size: 12px; color: var(--text); }
+.files-filter input::placeholder { color: var(--text-3); }
+.files-clear { width: 18px; height: 18px; display: grid; place-items: center; border-radius: 5px; color: var(--text-3); flex: none; }
+.files-clear:hover { background: var(--surface-3); color: var(--text); }
+.files-clear svg { width: 11px; height: 11px; }
+.ftree { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; outline: none; }
+.ftree-inner { position: relative; }
+.ftree-slab { position: absolute; left: 0; right: 0; top: 0; }
+.frow { display: flex; align-items: center; gap: 5px; height: 26px; padding-right: 8px; border-radius: 6px; color: var(--text-2); font-size: 12.5px; white-space: nowrap; cursor: default; user-select: none; }
+.frow:hover { background: var(--surface); color: var(--text); }
+.frow.cursor { background: var(--surface); }
+.frow.active { background: var(--surface-2); color: var(--text); }
+.ftree:focus-visible .frow.cursor { box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 70%, transparent); }
+.frow.blank:hover { background: none; }
+.frow .tw { width: 12px; flex: none; color: var(--text-4); transform: rotate(-90deg); transition: transform .12s var(--ease); }
+.frow .tw svg { width: 12px; height: 12px; }
+.frow.open .tw { transform: none; }
+.frow .ic { flex: none; color: var(--text-3); }
+.frow .ic svg, .fedit .ic svg { width: 14px; height: 14px; }
+.frow .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.frow .detail { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-4); font-size: 11.5px; }
+.frow .mark { flex: none; margin-left: auto; padding-left: 6px; font-size: 10.5px; font-weight: 600; }
+.frow.ignored { opacity: .5; }
+.frow.git-mod .name, .frow.git-mod .mark { color: var(--amber); }
+.frow.git-new .name, .frow.git-new .mark, .frow.git-add .name, .frow.git-add .mark { color: var(--green); }
+.frow.git-gone .name, .frow.git-gone .mark, .frow.git-bad .name, .frow.git-bad .mark { color: var(--red); }
+.frow.dir.git-mod .name { color: color-mix(in srgb, var(--amber) 50%, var(--text-2)); }
+.fedit { position: absolute; left: 0; right: 0; z-index: 2; display: flex; align-items: center; gap: 5px; height: 26px; padding-right: 2px; background: var(--rail); }
+.fedit .ic { flex: none; color: var(--text-3); }
+.fedit input { all: unset; flex: 1; min-width: 0; height: 22px; padding: 0 6px; border-radius: 5px; background: var(--surface); border: 1px solid color-mix(in srgb, var(--accent) 60%, var(--border-2));
+  color: var(--text); font-size: 12.5px; }
+.fedit.bad input { border-color: var(--red); }
+.fedit-error { position: absolute; right: 2px; z-index: 3; padding: 4px 8px; border-radius: 6px; background: var(--pop); border: 1px solid color-mix(in srgb, var(--red) 50%, var(--border-2));
+  box-shadow: var(--shadow); color: var(--text); font-size: 11.5px; line-height: 1.4; }
+.files-blank { flex: 1; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }

@@ -125,7 +125,12 @@ code { font-family: var(--mono); }
 .rail-head { display: none; }
 .rail-switch { display: flex; gap: 2px; padding: 2px; margin-bottom: 6px; background: var(--surface); border-radius: 8px; }
 .rail-switch button { flex: 1; display: flex; align-items: center; justify-content: center; gap: 6px; height: 26px; border-radius: 6px; color: var(--text-3); font-size: 12px; min-width: 0; }
-.rail-switch button span { overflow: hidden; text-overflow: ellipsis; }
+/* With several views there is no room for every name: only the selected one spells it out. */
+.rail-switch button { flex: 0 1 auto; padding: 0 8px; position: relative; }
+.rail-switch button.on { flex: 1 1 auto; }
+.rail-switch button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rail-switch button:not(.on) span { display: none; }
+.rail-switch button:not(.on) b { position: absolute; top: 1px; right: 0; min-width: 14px; padding: 0 3px; font-size: 9.5px; line-height: 13px; }
 .rail-switch button:hover { color: var(--text); }
 .rail-switch button.on { background: var(--surface-3); color: var(--text); }
 .rail-switch b { font-weight: 500; font-size: 10.5px; min-width: 16px; padding: 0 4px; border-radius: 8px; background: var(--accent); color: #fff; text-align: center; line-height: 15px; }
@@ -347,7 +352,7 @@ body.dragging-tab * { cursor: grabbing !important; }
 .toast span { padding-right: 6px; }
 .toast.bad { border-color: color-mix(in srgb, var(--red) 50%, var(--border-2)); }
 .toast.out { opacity: 0; transform: translateY(6px); transition: opacity .16s, transform .16s; }
-.toast button { height: 24px; padding: 0 10px; border-radius: 6px; background: var(--surface-3); }
+.toast button { height: 24px; padding: 0 10px; border-radius: 6px; background: var(--surface-3); white-space: nowrap; flex: none; }
 .offline-bar { position: fixed; top: calc(var(--bar) + 8px); left: 50%; transform: translateX(-50%); z-index: 70; padding: 6px 14px; border-radius: 999px; background: var(--pop); border: 1px solid var(--border-2);
   box-shadow: var(--shadow); color: var(--text-2); font-size: 12px; display: none; }
 .offline .offline-bar { display: block; }

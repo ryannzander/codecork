@@ -221,7 +221,8 @@ function tidy(l: Layout): Layout {
     if (children.length === 1) return children[0]!;
     const total = sizes.reduce((a, b) => a + b, 0) || 1;
     n.children = children;
-    n.sizes = sizes.map((s) => s / total);
+    // Sizes that already add up are left exactly as they are, so a saved layout reads back unchanged.
+    n.sizes = Math.abs(total - 1) < 1e-9 ? sizes : sizes.map((s) => s / total);
     return n;
   };
   l.root = l.root ? fix(l.root) : null;
@@ -230,6 +231,8 @@ function tidy(l: Layout): Layout {
   if (l.max !== null && !all.some((g) => g.id === l.max)) l.max = null;
   // One group on its own is already as large as it gets.
   if (all.length < 2) l.max = null;
+  // The keyboard never sits in a group hidden behind the maximised one.
+  if (l.max !== null) l.focus = l.max;
   return l;
 }
 
@@ -377,6 +380,8 @@ export function move(layout: Layout, pane: string, target: string, zone: Zone, i
     dst.tabs.splice(Math.min(Math.max(0, at), dst.tabs.length), 0, pane);
     dst.active = pane;
     l.focus = dst.id;
+    // A tab moved out of the maximised group is followed, not left hidden behind it.
+    if (l.max !== null && l.max !== dst.id) l.max = null;
     return tidy(l);
   }
   // Splitting a group with its only tab would put it back where it was.
@@ -417,7 +422,8 @@ export function replace(layout: Layout, pane: string, next: string): Layout {
 export function cycle(layout: Layout, delta: number): Layout {
   const g = focused(layout);
   if (!g || g.tabs.length < 2) return layout;
-  const i = (g.tabs.indexOf(g.active) + delta + g.tabs.length * 2) % g.tabs.length;
+  const n = g.tabs.length;
+  const i = (((g.tabs.indexOf(g.active) + delta) % n) + n) % n;
   return activate(layout, g.tabs[i]!);
 }
 
@@ -443,6 +449,7 @@ export function focusSide(layout: Layout, side: Side): Layout {
 }
 
 export function toggleMax(layout: Layout, id?: string): Layout {
+  if (id !== undefined && !findGroup(layout, id)) return layout;
   const g = findGroup(layout, id ?? layout.focus) ?? focused(layout);
   if (!g || groups(layout).length < 2) return layout.max === null ? layout : { ...layout, max: null };
   return { ...layout, max: layout.max === g.id ? null : g.id, focus: g.id };
@@ -461,10 +468,11 @@ export function resize(layout: Layout, splitId: string, index: number, delta: nu
     return null;
   };
   const split = find(l.root);
-  if (!split || index < 0 || index >= split.sizes.length - 1 || !Number.isFinite(delta)) return layout;
+  if (!split || !Number.isInteger(index) || index < 0 || index >= split.sizes.length - 1 || !Number.isFinite(delta)) return layout;
   const a = split.sizes[index]!;
   const b = split.sizes[index + 1]!;
-  const lo = Math.min(min, a, b);
+  // A minimum that makes no sense must not be able to squeeze a pane to nothing.
+  const lo = Math.min(Number.isFinite(min) ? Math.max(1e-4, min) : 0.08, a, b);
   const d = Math.min(b - lo, Math.max(lo - a, delta));
   split.sizes[index] = a + d;
   split.sizes[index + 1] = b - d;
@@ -483,19 +491,69 @@ export function equalize(layout: Layout): Layout {
   return l;
 }
 
+/** The least room a node needs for every group in it to get `minW` by `minH`. */
+function need(n: Node, minW: number, minH: number): { w: number; h: number } {
+  if (n.type === "group") return { w: minW, h: minH };
+  const kids = n.children.map((c) => need(c, minW, minH));
+  const sum = (list: number[]): number => list.reduce((a, b) => a + b, 0);
+  return n.dir === "row" ? { w: sum(kids.map((k) => k.w)), h: Math.max(...kids.map((k) => k.h)) } : { w: Math.max(...kids.map((k) => k.w)), h: sum(kids.map((k) => k.h)) };
+}
+
+/** Whether a dock of this size has room for every group to be at least `minW` by `minH`. */
+export function fits(layout: Layout, width: number, height: number, minW: number, minH: number): boolean {
+  if (!layout.root) return true;
+  const n = need(layout.root, minW, minH);
+  return n.w <= width + 0.5 && n.h <= height + 0.5;
+}
+
+/**
+ * Widens any group that is under `minW` by `minH` in a dock of this size, taking the room from its
+ * neighbours in proportion to what they have to spare. A split with no room for all its minimums is left alone.
+ */
+export function fit(layout: Layout, width: number, height: number, minW: number, minH: number): Layout {
+  if (!layout.root || !(width > 0) || !(height > 0)) return layout;
+  const l = clone(layout);
+  let changed = false;
+  const walk = (n: Node, w: number, h: number): void => {
+    if (n.type === "group") return;
+    const row = n.dir === "row";
+    const extent = row ? w : h;
+    const mins = n.children.map((c) => {
+      const m = need(c, minW, minH);
+      return (row ? m.w : m.h) / extent;
+    });
+    const total = mins.reduce((a, b) => a + b, 0);
+    if (total <= 1 && n.sizes.some((s, i) => s < mins[i]! - 1e-9)) {
+      const over = n.sizes.map((s, i) => Math.max(0, s - mins[i]!));
+      const spare = 1 - total;
+      const sum = over.reduce((a, b) => a + b, 0);
+      n.sizes = n.sizes.map((_s, i) => mins[i]! + (sum > 0 ? (over[i]! / sum) * spare : spare / n.sizes.length));
+      changed = true;
+    }
+    n.children.forEach((c, i) => walk(c, row ? w * n.sizes[i]! : w, row ? h : h * n.sizes[i]!));
+  };
+  walk(l.root!, width, height);
+  return changed ? l : layout;
+}
+
+/** Deeper than anyone can build by hand, shallow enough that a damaged file cannot exhaust the stack. */
+const MAX_DEPTH = 64;
+
 /** Rebuilds a layout from untrusted data (a saved file), dropping panes that no longer exist. */
 export function sanitize(raw: unknown, valid: (pane: string) => boolean): Layout {
   const l = empty();
   const seen = new Set<string>();
   const ids = new Set<string>();
+  // A saved id is kept unless it could clash with ids made later: "g" or "s" followed by a number too large to count past.
+  const usable = (want: unknown): want is string => typeof want === "string" && want.length > 0 && want.length <= 64 && !ids.has(want) && (!/^[gs]\d/.test(want) || /^[gs]\d{1,12}$/.test(want));
   const uid = (prefix: string, want: unknown): string => {
-    let id = typeof want === "string" && want && !ids.has(want) ? want : `${prefix}${l.seq++}`;
+    let id = usable(want) ? want : `${prefix}${l.seq++}`;
     while (ids.has(id)) id = `${prefix}${l.seq++}`;
     ids.add(id);
     return id;
   };
   const build = (n: unknown, depth: number): Node | null => {
-    if (!n || typeof n !== "object" || depth > 12) return null;
+    if (!n || typeof n !== "object" || depth > MAX_DEPTH) return null;
     const node = n as Record<string, unknown>;
     if (node.type === "group") {
       const tabs = (Array.isArray(node.tabs) ? node.tabs : []).filter((t): t is string => typeof t === "string" && !seen.has(t) && valid(t));
@@ -513,7 +571,7 @@ export function sanitize(raw: unknown, valid: (pane: string) => boolean): Layout
         if (!child) return;
         children.push(child);
         const s = sizes[i];
-        kept.push(typeof s === "number" && Number.isFinite(s) && s > 0 ? s : 1 / kids.length);
+        kept.push(typeof s === "number" && Number.isFinite(s) && s >= 1e-9 ? s : 1 / kids.length);
       });
       if (children.length === 0) return null;
       return { type: "split", id: uid("s", node.id), dir: node.dir === "col" ? "col" : "row", children, sizes: kept };
@@ -522,12 +580,13 @@ export function sanitize(raw: unknown, valid: (pane: string) => boolean): Layout
   };
   const r = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
   l.root = build(r.root, 0);
-  const seq = typeof r.seq === "number" && Number.isFinite(r.seq) ? Math.floor(r.seq) : 1;
+  // A counter from a damaged file could be too large to count up from.
+  const seq = typeof r.seq === "number" && Number.isFinite(r.seq) && r.seq < 1e9 ? Math.floor(r.seq) : 1;
   l.seq = Math.max(l.seq, seq, 1);
   // Ids made from here on must not collide with ones that were kept.
   for (const id of ids) {
-    const n = Number(id.slice(1));
-    if (Number.isFinite(n) && n >= l.seq) l.seq = n + 1;
+    const n = /^[gs]\d+$/.test(id) ? Number(id.slice(1)) : -1;
+    if (n >= l.seq) l.seq = n + 1;
   }
   l.focus = typeof r.focus === "string" ? r.focus : null;
   l.max = typeof r.max === "string" ? r.max : null;

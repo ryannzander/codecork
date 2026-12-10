@@ -5,6 +5,7 @@
  */
 import type { Usage } from "../core/chat";
 import { EFFORT_HINT, EFFORT_LABEL, modelInfo, PERMISSION_HINT, PERMISSION_LABEL, PERMISSIONS, type Effort, type ModelInfo, type Permission } from "../core/models";
+import { hint, register } from "./commands";
 import { baseName, compact, debounce, dirName, esc, fuzzy, h, iconBtn } from "./dom";
 import { icons } from "./icons";
 import { closePopover, menu, popover, toast } from "./menu";
@@ -60,6 +61,17 @@ interface Dictation {
 }
 type DictationState = "idle" | "loading" | "listening" | "transcribing" | "error";
 
+// From the keyboard, dictation starts and stops in the message box being typed in.
+register({
+  id: "chat.dictate",
+  title: "Dictate a message",
+  group: "Chat",
+  keys: ["mod+shift+d"],
+  // The box being typed in, else the first one on screen (a hidden pane keeps its own).
+  run: () => (document.querySelector<HTMLElement>(".composer:focus-within .mic") ?? [...document.querySelectorAll<HTMLElement>(".composer .mic")].find((b) => b.offsetParent))?.click(),
+});
+const micTitle = (): string => `Dictate  ${hint("chat.dictate")}`.trim();
+
 export function createComposer(opts: ComposerOptions): Composer {
   let images: string[] = [];
   let history = -1;
@@ -73,7 +85,7 @@ export function createComposer(opts: ComposerOptions): Composer {
   const modelChip = h("button", { class: "chip", type: "button", title: "Model and effort", onclick: () => modelMenu() });
   const permChip = h("button", { class: "chip", type: "button", title: "What the agent may do without asking", onclick: () => permissionMenu() });
   const ring = h("button", { class: "ring", type: "button", title: "Context window", hidden: true, onclick: () => usagePopover() });
-  const micBtn = iconBtn(icons.mic, "Dictate", () => void dictate(), "mic");
+  const micBtn = iconBtn(icons.mic, micTitle(), () => void dictate(), "mic");
   const sendBtn = h("button", { class: "send", type: "button", onclick: () => (opts.busy() && !input.value.trim() && images.length === 0 ? opts.stop() : send()) });
   const tray = h(
     "div",
@@ -347,29 +359,47 @@ export function createComposer(opts: ComposerOptions): Composer {
     }
     micBtn.classList.add("loading");
     try {
-      const voice = (await import("./voice")) as {
-        createDictation: (o: { onPartial: (t: string) => void; onFinal: (t: string) => void; onState: (s: DictationState, detail?: string) => void }) => Dictation;
-      };
+      const voice = await import("./voice");
       let anchor = { start: 0, end: 0 };
+      let shown = "";
       dictation = voice.createDictation({
         // Words that are still being heard replace each other in place; the final text stays.
         onPartial: (t) => {
-          input.setRangeText(t, anchor.start, anchor.end, "end");
-          anchor.end = anchor.start + t.length;
+          // Typing or clicking elsewhere meanwhile moves the text: the next words then go where the cursor is.
+          if (input.value.slice(anchor.start, anchor.end) !== shown) anchor = { start: input.selectionStart ?? input.value.length, end: input.selectionEnd ?? input.value.length };
+          // Kept apart from the word before, the same way finished text is.
+          const text = (t && anchor.start > 0 && !/\s$/.test(input.value.slice(0, anchor.start)) ? " " : "") + t;
+          input.setRangeText(text, anchor.start, anchor.end, "end");
+          anchor.end = anchor.start + text.length;
+          shown = text;
           grow();
+          renderSend();
         },
         onFinal: (t) => {
-          input.setRangeText("", anchor.start, anchor.end, "end");
-          anchor.end = anchor.start;
+          if (input.value.slice(anchor.start, anchor.end) === shown) input.setRangeText("", anchor.start, anchor.end, "end");
           insert(t.trim());
           anchor = { start: input.selectionStart ?? 0, end: input.selectionStart ?? 0 };
+          shown = "";
         },
         onState: (s, detail) => {
           micBtn.classList.toggle("loading", s === "loading" || s === "transcribing");
           micBtn.classList.toggle("on", s === "listening");
-          micBtn.title = s === "listening" ? "Stop dictating" : s === "loading" ? "Getting dictation ready…" : s === "transcribing" ? "Writing it down…" : "Dictate";
-          if (s === "listening") anchor = { start: input.selectionStart ?? input.value.length, end: input.selectionEnd ?? input.value.length };
-          if (s === "error") toast(detail || "Dictation is not available", { bad: true });
+          micBtn.title = s === "listening" ? "Stop dictating" : s === "loading" ? detail || "Getting dictation ready…" : s === "transcribing" ? "Writing it down…" : micTitle();
+          micBtn.setAttribute("aria-label", micBtn.title);
+          micBtn.setAttribute("aria-pressed", String(s === "listening"));
+          // Shown beside the button while the speech model downloads, so the wait explains itself.
+          micBtn.dataset.note = s === "loading" ? (detail ?? "") : "";
+          if (s === "listening") {
+            anchor = { start: input.selectionStart ?? input.value.length, end: input.selectionEnd ?? input.value.length };
+            shown = input.value.slice(anchor.start, anchor.end);
+          }
+          if (s === "error") toast(detail || "Dictation is not available", { bad: true, ms: 8000 });
+        },
+        // The button glows with the voice, and fills like a dial while the speech model downloads.
+        onLevel: (level) => micBtn.style.setProperty("--level", level.toFixed(2)),
+        onProgress: (fraction) => {
+          micBtn.classList.toggle("fetching", fraction !== null);
+          micBtn.style.setProperty("--progress", String(fraction ?? 0));
         },
       });
       dictation.toggle();

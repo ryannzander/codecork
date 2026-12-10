@@ -23,6 +23,7 @@ export interface RailView {
 }
 
 const views: RailView[] = [];
+const ORDER = ["chats", "files", "changes", "cloud"];
 const built = new Map<string, { el: HTMLElement; shown?(): void }>();
 let current = saved("rail.view", "chats");
 
@@ -37,6 +38,9 @@ const projectList = h("div", { class: "list projects" });
 export function registerRailView(view: RailView): void {
   if (views.some((v) => v.id === view.id)) return;
   views.push(view);
+  // Views register from wherever they live; the sidebar shows them in one fixed order.
+  const rank = (v: RailView): number => (ORDER.indexOf(v.id) + 1 || ORDER.length + 1);
+  views.sort((a, b) => rank(a) - rank(b));
   renderSwitch();
 }
 

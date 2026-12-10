@@ -46,8 +46,10 @@ export function debounce<A extends unknown[]>(fn: (...args: A) => void, ms: numb
   let last: A | undefined;
   const run = (): void => {
     timer = undefined;
-    if (last) fn(...last);
+    // Cleared first, so a call made from inside `fn` is kept for the next round.
+    const args = last;
     last = undefined;
+    if (args) fn(...args);
   };
   const wrapped = (...args: A): void => {
     last = args;
@@ -90,9 +92,10 @@ export function elapsed(ms: number): string {
 export function ago(at: number, now = Date.now()): string {
   const s = Math.max(0, Math.round((now - at) / 1000));
   if (s < 45) return "now";
-  if (s < 3600) return `${Math.round(s / 60)}m`;
-  if (s < 86400) return `${Math.round(s / 3600)}h`;
-  if (s < 86400 * 14) return `${Math.round(s / 86400)}d`;
+  // Rounded down, so 59 and a half minutes is "59m" and never "60m".
+  if (s < 3600) return `${Math.max(1, Math.floor(s / 60))}m`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h`;
+  if (s < 86400 * 14) return `${Math.floor(s / 86400)}d`;
   return new Date(at).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
@@ -113,7 +116,7 @@ export function dirName(file: string): string {
   return i >= 0 ? file.slice(0, i) : "";
 }
 
-/** Scores how well `query` matches `text` as a subsequence; -1 for no match. Earlier, tighter, word-start matches win. */
+/** Scores how well `query` matches `text` as a subsequence; -1 for no match, never below 0 for a match. Earlier, tighter, word-start matches win. */
 export function fuzzy(query: string, text: string): number {
   if (!query) return 0;
   const q = query.toLowerCase();
@@ -135,5 +138,6 @@ export function fuzzy(query: string, text: string): number {
   // A match in the file name beats the same letters spread over the folders.
   const name = t.lastIndexOf("/") + 1;
   if (t.indexOf(q, name) >= 0) score += 12;
-  return score - t.length * 0.01;
+  // A weak match is still a match: callers drop everything below zero.
+  return Math.max(0, score - t.length * 0.01);
 }

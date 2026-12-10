@@ -49,7 +49,7 @@ type Problem = FailureKind | "crash" | "cancelled" | "slow" | "denied" | "no-mic
 class VoiceError extends Error {
   constructor(
     readonly problem: Problem,
-    message = problem,
+    message: string = problem,
   ) {
     super(message);
   }
@@ -79,8 +79,8 @@ function explain(problem: Problem, model: ModelSize): string {
         : `There is not enough free memory for the ${MODEL_NAME[model]} speech model. Pick a smaller one in Settings → Dictation.`;
     case "slow":
       return model === "tiny"
-        ? "Dictation could not keep up on this computer, so it stopped."
-        : `Dictation could not keep up on this computer, so it stopped. A smaller speech model (Settings → Dictation) is faster.`;
+        ? "Dictation could not keep up on this computer, so it stopped listening."
+        : "Dictation could not keep up on this computer, so it stopped listening. A smaller speech model (Settings → Dictation) is faster.";
     case "crash":
       return "Dictation stopped unexpectedly. Click the microphone to try again.";
     default:
@@ -240,7 +240,7 @@ async function openMicrophone(onAudio: (block: Float32Array) => void, onLost: ()
     try {
       await context.audioWorklet.addModule(WORKLET_URL);
       const source = context.createMediaStreamSource(stream);
-      const node = new AudioWorkletNode(context, "codecork-capture", { numberOfInputs: 1, numberOfOutputs: 0, channelCount: 1, channelCountMode: "explicit" });
+      const node = new AudioWorkletNode(context, "codecork-capture", { numberOfInputs: 1, numberOfOutputs: 0, channelCount: 1, channelCountMode: "explicit", processorOptions: { rate: RATE } });
       node.port.onmessage = (e: MessageEvent<Float32Array>) => onAudio(e.data);
       source.connect(node);
       // Not awaited: a browser that wants a click first would leave this hanging, and the click has already happened.
@@ -339,17 +339,12 @@ export function createDictation(opts: DictationOptions): { toggle(): void; stop(
       if (mine !== run) return;
 
       const began = Date.now();
-      let announced = false;
       await engine.load(model, (loaded, total) => {
+        // A model that is already on this computer loads in a blink; only a real download is worth reporting.
         if (mine !== run || total <= 0 || Date.now() - began < DOWNLOAD_AFTER_MS) return;
         const fraction = Math.min(1, loaded / total);
-        if (!announced) {
-          announced = true;
-          const mb = Math.max(1, Math.round(total / 1e6));
-          toast(`Downloading the ${MODEL_NAME[model]} speech model (${mb} MB). This happens once; after that dictation works offline, and your voice never leaves this computer.`, { ms: 9000 });
-        }
         opts.onProgress?.(fraction);
-        opts.onState("loading", `Downloading the speech model… ${Math.floor(fraction * 100)}%`);
+        opts.onState("loading", `Downloading the speech model (${Math.max(1, Math.round(total / 1e6))} MB, one time)… ${Math.floor(fraction * 100)}%`);
       });
       if (mine !== run) return;
       opts.onProgress?.(null);
@@ -399,7 +394,11 @@ export function createDictation(opts: DictationOptions): { toggle(): void; stop(
       waiting -= finals.shift()!.audio.length;
       overloaded = true;
     }
-    if (overloaded && phase === "listening") finish();
+    if (overloaded && phase === "listening") {
+      // Said now, not after the backlog: the microphone going off by itself needs an explanation.
+      toast(explain("slow", model), { bad: true, ms: 8000 });
+      finish();
+    }
   };
 
   /** Stops listening and writes down what is still waiting. */
@@ -413,10 +412,6 @@ export function createDictation(opts: DictationOptions): { toggle(): void; stop(
   };
 
   const settle = (): void => {
-    if (overloaded) {
-      fail(new VoiceError("slow"));
-      return;
-    }
     leave();
     opts.onState("idle");
   };

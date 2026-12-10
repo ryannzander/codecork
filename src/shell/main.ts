@@ -39,9 +39,9 @@ applyTheme();
 
 registerPane(chatPane);
 registerPane(previewPane);
-registerPane(lazyPane({ kind: "file", title: (file) => baseName(file), icon: icons.file }, () => import("./panes/code")));
-registerPane(lazyPane({ kind: "diff", title: (file) => `${baseName(file)} (changes)`, icon: icons.diff }, () => import("./panes/diff")));
-registerPane(lazyPane({ kind: "term", title: (n) => (n === "1" ? "Terminal" : `Terminal ${n}`), icon: icons.terminal }, () => import("./panes/terminal")));
+registerPane(lazyPane({ kind: "file", title: (file) => baseName(file), icon: icons.file, canClose: (file) => import("./editor/tabs").then((m) => m.canClose(file)), menu: (file) => [["Copy path", "copyPath"], ["Copy relative path", "copyRelative"], ["Show in the files list", "tree"], ["Show changes", "changes"]].map(([label, action]) => ({ label, run: () => void import("./editor/tabs").then((m) => m.tabAction(action!, file)) })) }, () => import("./panes/code")));
+registerPane(lazyPane({ kind: "diff", title: (file) => `${baseName(file)} (changes)`, icon: icons.diff, menu: (file) => [["Open file", "open"], ["Copy path", "copyPath"], ["Show in the files list", "tree"]].map(([label, action]) => ({ label, run: () => void import("./editor/tabs").then((m) => m.tabAction(action!, file)) })) }, () => import("./panes/diff")));
+registerPane(lazyPane({ kind: "term", title: (n) => (n === "1" ? "Terminal" : `Terminal ${n}`), icon: icons.terminal, canClose: async (n) => (await import("./panes/terminal")).closing(n) }, () => import("./panes/terminal")));
 registerPane(lazyPane({ kind: "logs", title: () => "Dev server", icon: icons.logs }, () => import("./panes/logs")));
 
 // ---- commands ---------------------------------------------------------------------

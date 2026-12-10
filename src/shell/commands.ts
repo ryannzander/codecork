@@ -74,7 +74,7 @@ export function normalize(key: string, mac = isMac()): string {
   return [...ORDER.filter((m) => mods.has(m)), main].join("+");
 }
 
-const SYMBOL: Record<string, string> = { left: "←", right: "→", up: "↑", down: "↓", enter: "↵", escape: "Esc", backspace: "⌫", tab: "Tab", space: "Space", "\\": "\\" };
+const SYMBOL: Record<string, string> = { left: "←", right: "→", up: "↑", down: "↓", enter: "↵", escape: "Esc", backspace: "⌫", tab: "Tab", space: "Space", "\\": "\\", pageup: "PageUp", pagedown: "PageDown", delete: "Del" };
 
 /** A shortcut as people read it: "⌘⇧P" on a Mac, "Ctrl+Shift+P" elsewhere. */
 export function pretty(key: string, mac = isMac()): string {

@@ -4,18 +4,26 @@ const COPY = `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke
 
 const esc = (s: string): string => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
+/** No text can contain this once NULs are dropped from the input, so it can mark where a finished piece goes. */
+const MARK = String.fromCharCode(0);
+const MARKED = new RegExp(`${MARK}(\\d+)${MARK}`, "g");
+// The lengths are capped so a long line of brackets cannot make the search crawl.
+const LINK = new RegExp(`\\[([^\\]\\n]{1,400})\\]\\((https?:\\/\\/[^\\s)${MARK}]{1,2000})\\)`, "g");
+
+function emphasis(text: string): string {
+  // A star with a space inside it is arithmetic ("2 * 3 * 4"), not emphasis.
+  return text.replace(/\*\*(?!\s)([^*\n]+?)(?<!\s)\*\*/g, "<strong>$1</strong>").replace(/(^|[\s(])\*(?!\s)([^*\n]+?)(?<!\s)\*(?=[\s).,;:!?]|$)/g, "$1<em>$2</em>");
+}
+
 function inline(text: string): string {
-  let out = esc(text);
-  const codes: string[] = [];
-  out = out.replace(/`([^`\n]+)`/g, (_m, code: string) => {
-    codes.push(`<code>${code}</code>`);
-    return `\u0000${codes.length - 1}\u0000`;
-  });
-  out = out
-    .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
-    .replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,;:!?]|$)/g, "$1<em>$2</em>")
-    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, `<a href="$2">$1</a>`);
-  return out.replace(/\u0000(\d+)\u0000/g, (_m, i: string) => codes[Number(i)] ?? "");
+  // Code spans and links are set aside as they are found, so a later rule cannot reach into one (bold inside an address, say).
+  const kept: string[] = [];
+  const keep = (html: string): string => `${MARK}${kept.push(html) - 1}${MARK}`;
+  let out = esc(text.split(MARK).join(""));
+  out = out.replace(/`([^`\n]+)`/g, (_m, code: string) => keep(`<code>${code}</code>`));
+  out = out.replace(LINK, (_m, label: string, href: string) => keep(`<a href="${href}">${emphasis(label)}</a>`));
+  const restore = (s: string): string => s.replace(MARKED, (_m, i: string) => restore(kept[Number(i)] ?? ""));
+  return restore(emphasis(out));
 }
 
 export function markdown(source: string): string {
@@ -44,7 +52,7 @@ export function markdown(source: string): string {
       continue;
     }
     // A table: a row of cells, then a row of dashes.
-    if (line.includes("|") && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(lines[i + 1]!)) {
+    if (line.includes("|") && i + 1 < lines.length && /^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?$/.test(lines[i + 1]!.trim())) {
       flushPara();
       flushList();
       const cells = (row: string): string[] => row.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());

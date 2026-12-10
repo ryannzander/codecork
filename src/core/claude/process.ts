@@ -181,6 +181,9 @@ export class ClaudeProcess extends EventEmitter<Events> {
   kill(): void {
     if (this.exited) return;
     this.child.stdin.end();
+    // A CLI that could not be started has no process behind it, and for a moment (until its error is reported) Node
+    // would still send the signal, to whatever number the empty handle holds: some other program, or this app's own group.
+    if (this.child.pid === undefined) return;
     this.child.kill();
   }
 

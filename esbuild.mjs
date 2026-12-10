@@ -16,8 +16,7 @@ const targets = [
   { entryPoints: ["src/server.ts"], outfile: "dist/server.js", platform: "node", format: "cjs", target: "node20", external: native },
   // The window's UI. Split so the editor, the terminal and dictation load only when first used.
   {
-    // Dictation's worker and audio worklet are started by address, so each is a file of its own.
-    entryPoints: { main: "src/shell/main.ts", "voice-worker": "src/shell/voice-worker.ts", "voice-worklet": "src/shell/voice/worklet.ts" },
+    entryPoints: { main: "src/shell/main.ts" },
     outdir: "dist/shell",
     platform: "browser",
     format: "esm",
@@ -26,6 +25,17 @@ const targets = [
     chunkNames: "chunks/[name]-[hash]",
     assetNames: "assets/[name]-[hash]",
     loader: { ".woff2": "file", ".wasm": "file", ".svg": "text" },
+  },
+  // Dictation's speech worker and audio worklet. They are started by address, and built apart from the
+  // window's UI so that they share no code with it: nothing of theirs is loaded at startup.
+  {
+    entryPoints: { "voice-worker": "src/shell/voice-worker.ts", "voice-worklet": "src/shell/voice/worklet.ts" },
+    outdir: "dist/shell",
+    platform: "browser",
+    format: "esm",
+    target: "es2022",
+    splitting: true,
+    chunkNames: "chunks/[name]-[hash]",
   },
   // Injected into the previewed page.
   { entryPoints: ["src/overlay/index.ts"], outfile: "dist/overlay.js", platform: "browser", format: "iife", target: "es2020" },

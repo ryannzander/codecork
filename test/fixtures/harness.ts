@@ -7,6 +7,7 @@
  * on PATH, so nothing a test does can touch the real ~/.codecork or ~/CodeCork
  * or reach the network through a package manager.
  */
+import { ChildProcess } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -15,6 +16,20 @@ import { FsEditor } from "../../src/core/fsEditor";
 import type { ChatConfig, ChatRequest, Journal, Settings } from "../../src/core/tasks";
 import { TaskManager } from "../../src/core/tasks";
 import type { HostMessage } from "../../src/core/protocol";
+
+/**
+ * Signals asked of a child process that never started. Node would pass them on to whatever number its empty handle
+ * holds, which can be any program on the machine, so here they are stopped and counted instead. Tests expect none.
+ */
+export const strayKills: string[] = [];
+const realKill = ChildProcess.prototype.kill;
+ChildProcess.prototype.kill = function (this: ChildProcess, signal?: NodeJS.Signals | number): boolean {
+  if (this.pid === undefined) {
+    strayKills.push(`${this.spawnfile} ${String(signal ?? "SIGTERM")}`);
+    return false;
+  }
+  return realKill.call(this, signal);
+};
 
 export const FAKE = path.resolve(__dirname, "fake-claude");
 export const BIN = path.resolve(__dirname, "bin");

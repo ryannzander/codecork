@@ -52,15 +52,20 @@ export function cleanTranscript(raw: string, heard: Heard = {}): string {
   if (heard.voicedMs !== undefined && heard.voicedMs < FAINT_MS && PHANTOM_WHEN_FAINT.test(bare)) return "";
 
   // The same short phrase over and over is the model stuck in a loop on noise.
-  const stuck = /^(.{2,40}?)(?:[\s,.!?]+\1){3,}[\s,.!?]*$/i.exec(text);
+  const stuck = /^(.{1,40}?)(?:[\s,.!?]+\1){3,}[\s,.!?]*$/i.exec(text);
   if (stuck) text = stuck[1]!.trim();
 
   return capitalise(text);
 }
 
+/** Abbreviations whose full stop does not end a sentence. */
+const NOT_AN_END = /(?:^|[\s(])(?:e\.g|i\.e|etc|vs|approx|fig|mr|mrs|ms|dr)\.$/i;
+
 /** Upper-cases the start of each sentence, unless the word carries its own capitals (iPhone, eBay). */
 function capitalise(text: string): string {
-  return text.replace(/(^|[.!?]\s+)(["'(]?)(\p{Ll})(\p{L}*)/gu, (all, lead: string, quote: string, first: string, rest: string) =>
-    /\p{Lu}/u.test(rest) ? all : lead + quote + first.toUpperCase() + rest,
-  );
+  return text.replace(/(^|[.!?]["')]?\s+)(["'(]?)(\p{Ll})(\p{L}*)/gu, (all, lead: string, quote: string, first: string, rest: string, at: number) => {
+    if (/\p{Lu}/u.test(rest)) return all;
+    if (lead && NOT_AN_END.test(text.slice(Math.max(0, at - 8), at + 1))) return all;
+    return lead + quote + first.toUpperCase() + rest;
+  });
 }

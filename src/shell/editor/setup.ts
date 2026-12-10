@@ -93,9 +93,10 @@ export const theme = EditorView.theme({
   ".cm-tooltip.cm-completionInfo": { padding: "6px 10px", fontFamily: "var(--font)", fontSize: "12px", color: "var(--text-2)", maxWidth: "320px" },
 
   ".cm-panels": { backgroundColor: "transparent", color: "var(--text)", zIndex: "3" },
-  ".cm-panels.cm-panels-top": { border: "none", position: "absolute", top: "8px", right: "18px", left: "auto" },
-  ".cm-panel": { backgroundColor: "var(--pop)", border: "1px solid var(--border-2)", borderRadius: "10px", boxShadow: "var(--shadow)", fontFamily: "var(--font)", fontSize: "12.5px" },
-  ".cm-find": { padding: "5px", display: "flex", flexDirection: "column", gap: "4px", width: "min(400px, calc(100vw - 60px))" },
+  // The find bar floats over the top right corner instead of pushing the text down.
+  ".cm-panels.cm-panels-top": { border: "none", position: "absolute", top: "8px", right: "18px", left: "8px", pointerEvents: "none" },
+  ".cm-panel": { pointerEvents: "auto", marginLeft: "auto", width: "min(400px, 100%)", backgroundColor: "var(--pop)", border: "1px solid var(--border-2)", borderRadius: "10px", boxShadow: "var(--shadow)", fontFamily: "var(--font)", fontSize: "12.5px" },
+  ".cm-find": { padding: "5px", display: "flex", flexDirection: "column", gap: "4px" },
   ".cm-find-row": { display: "flex", alignItems: "center", gap: "2px" },
   ".cm-find-field": {
     flex: "1",
@@ -122,11 +123,6 @@ export const theme = EditorView.theme({
   ".cm-find .turn": { transform: "rotate(-90deg)", transition: "transform .12s" },
   ".cm-find .turn.open": { transform: "none" },
   ".cm-find .flip svg": { transform: "rotate(180deg)" },
-  ".cm-dialog": { padding: "6px 30px 6px 10px", display: "flex", alignItems: "center", gap: "8px", color: "var(--text-2)" },
-  ".cm-dialog label": { display: "flex", alignItems: "center", gap: "8px" },
-  ".cm-dialog input": { all: "unset", width: "90px", height: "24px", padding: "0 8px", borderRadius: "6px", backgroundColor: "var(--surface)", border: "1px solid var(--border-2)", color: "var(--text)" },
-  ".cm-dialog button": { height: "24px", padding: "0 10px", borderRadius: "6px", backgroundColor: "var(--surface-3)", color: "var(--text)" },
-  ".cm-dialog .cm-dialog-close": { position: "absolute", top: "6px", right: "6px", width: "24px", padding: "0", backgroundColor: "transparent", color: "var(--text-3)", fontSize: "15px", textAlign: "center" },
 });
 
 /** Syntax colours live in code.css as variables, one set per theme. */
@@ -207,22 +203,20 @@ function indentGuides(unit: number): Extension {
       return -1;
     };
     for (const { from, to } of view.visibleRanges) {
-      let last = 0;
       for (let pos = from; pos <= to; ) {
         const line = doc.lineAt(pos);
         let cols = line.length > 2000 ? 0 : widthOf(line.text);
         if (cols < 0) {
-          // A blank line carries the guides of the code around it: look a little ahead for the next line with text.
-          let next = 0;
+          // A blank line carries the guides of the code that follows it: look a little ahead for the next line with text.
+          cols = 0;
           for (let n = line.number + 1; n <= Math.min(doc.lines, line.number + 30); n++) {
             const w = widthOf(doc.line(n).text);
             if (w >= 0) {
-              next = w;
+              cols = w;
               break;
             }
           }
-          cols = Math.min(Math.max(last, next), Math.max(last, next) === 0 ? 0 : Math.max(Math.min(last, next), next));
-        } else last = cols;
+        }
         const levels = Math.min(40, Math.floor(cols / unit));
         if (levels > 0) b.add(line.from, line.from, guide(levels * unit));
         pos = line.to + 1;

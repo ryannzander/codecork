@@ -1,1 +1,64 @@
-/* code */
+/* ---- code and diff panes ---------------------------------------------------- */
+/* Syntax colours. The editor reads these, so switching theme recolours open files at once. */
+:root {
+  --syn-keyword: #d99a7c;
+  --syn-string: #9ec9a2;
+  --syn-number: #d9b36c;
+  --syn-comment: #6c6c6c;
+  --syn-function: #8db4e3;
+  --syn-type: #7cc4bd;
+  --syn-property: #c8c8c8;
+  --syn-tag: #e0908a;
+  --syn-punct: #8e8e8e;
+  --syn-guide: #262626;
+}
+:root[data-theme="light"] {
+  --syn-keyword: #b0532f;
+  --syn-string: #2c7a4b;
+  --syn-number: #946200;
+  --syn-comment: #9a9a96;
+  --syn-function: #2a5fb0;
+  --syn-type: #17756f;
+  --syn-property: #3d3d3b;
+  --syn-tag: #b23a33;
+  --syn-punct: #777774;
+  --syn-guide: #ececea;
+}
+
+.code { display: flex; flex-direction: column; height: 100%; min-width: 0; position: relative; }
+.code-head { height: 30px; flex: none; display: flex; align-items: center; gap: 2px; padding: 0 6px 0 10px; color: var(--text-3); font-size: 12px; min-width: 0; }
+.code-head .icon-btn { width: 24px; height: 24px; }
+.code-head .icon-btn[disabled] { opacity: .35; pointer-events: none; }
+.code-head .icon-btn.flip svg { transform: rotate(180deg); }
+.code-head .grow { flex: 1; }
+.crumbs { display: flex; align-items: center; flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; }
+.crumb { flex: 0 1 auto; min-width: 16px; padding: 2px 4px; border-radius: 5px; overflow: hidden; text-overflow: ellipsis; }
+.crumb:hover { background: var(--surface); color: var(--text); }
+.crumb.last { flex: none; color: var(--text-2); }
+.crumb-sep { flex: none; color: var(--text-4); }
+.crumb-sep svg { width: 10px; height: 10px; }
+.code-pos, .code-state { flex: none; padding: 2px 6px; border-radius: 5px; font-size: 11.5px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.code-pos:hover { background: var(--surface); color: var(--text); }
+.code-state { color: var(--red); }
+.code.gone .crumb.last { text-decoration: line-through; text-decoration-color: var(--text-4); }
+.code-body { flex: 1; min-height: 0; position: relative; }
+.code-bar { position: absolute; left: 12px; right: 12px; bottom: 12px; z-index: 4; display: flex; align-items: center; gap: 8px; padding: 6px 6px 6px 10px; border-radius: 9px; background: var(--pop);
+  border: 1px solid color-mix(in srgb, var(--amber) 45%, var(--border-2)); box-shadow: var(--shadow); color: var(--text-2); font-size: 12px; animation: rise .16s var(--ease); }
+.code-bar i { color: var(--amber); flex: none; }
+.code-bar span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.code-bar .btn { height: 24px; }
+.code-note { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 24px; text-align: center; color: var(--text-3); }
+.code-note .big { color: var(--text-2); font-size: 13.5px; }
+.code-note .small { max-width: 420px; font-size: 12px; overflow-wrap: anywhere; }
+.code-note .path { margin-top: 2px; font-size: 11.5px; color: var(--text-4); overflow-wrap: anywhere; }
+.code-note .row-actions { display: flex; gap: 8px; margin-top: 10px; }
+@keyframes code-flash { from { background-color: color-mix(in srgb, var(--agent) 32%, transparent); } to { background-color: transparent; } }
+
+.diff-head { gap: 4px; }
+.diff-name { flex: none; color: var(--text-2); font-weight: 500; }
+.diff-dir { flex: 0 1 auto; min-width: 0; margin-left: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-4); }
+.diff-counts { flex: none; display: inline-flex; gap: 6px; margin-left: 8px; font-variant-numeric: tabular-nums; }
+.diff-counts .add { color: var(--green); }
+.diff-counts .del { color: var(--red); }
+.btn.slim { height: 24px; padding: 0 9px; font-size: 12px; margin-left: 4px; }
+.diff-body > .cm-mergeView { height: 100%; overflow: auto; }

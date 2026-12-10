@@ -49,7 +49,8 @@ export class Server {
     private readonly app: App,
     private readonly opts: ServerOptions = {},
   ) {
-    this.token = opts.token ?? randomBytes(24).toString("hex");
+    // An empty token would match nothing and lock every window out.
+    this.token = opts.token || randomBytes(24).toString("hex");
     this.shellDir = path.join(app.opts.dist, "shell");
     this.http = http.createServer((req, res) => this.handle(req, res));
     this.http.on("upgrade", (req, socket, head) => {

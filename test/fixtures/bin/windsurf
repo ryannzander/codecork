@@ -1,0 +1,9 @@
+#!/usr/bin/env node
+/**
+ * Stands in for an editor's command-line launcher (code, cursor, zed, windsurf)
+ * in tests, so "Open in…" never starts a real program. It notes what it was
+ * asked to open in $HOME/.opened, which the test harness points at a temp folder.
+ */
+const fs = require("node:fs");
+const path = require("node:path");
+fs.appendFileSync(path.join(process.env.HOME || ".", ".opened"), `${path.basename(process.argv[1])} ${process.argv.slice(2).join(" ")}\n`);

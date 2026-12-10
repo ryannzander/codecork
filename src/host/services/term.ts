@@ -90,6 +90,8 @@ export interface TermApi {
   ack(sid: string, offset: number): void;
   /** Starts a fresh shell in a terminal whose shell has exited. */
   restart(sid: string, cols: number, rows: number): void;
+  /** Forgets the kept output, so a cleared screen stays clear after a reload. */
+  clear(sid: string): void;
   /** Ends the shell and everything started from it. */
   close(sid: string): void;
   /** The open project's terminals, including those without a tab. */
@@ -240,31 +242,28 @@ function shellEnv(app: App): Record<string, string> {
 
 // ---- finding and ending what a terminal started ---------------------------------
 
-/** Every process in the given shells' sessions: the shells, their jobs, and what those started. */
-function sessionPids(ptys: IPty[]): number[] {
-  if (WINDOWS || !ptys.length) return [];
-  const out: number[] = [];
+/** Every process in the given sessions: the shells that lead them, their jobs, and what those started. */
+function sessionPids(sessions: Set<number>, ptys: IPty[]): number[] {
+  const out = new Set<number>();
   try {
     if (process.platform === "linux") {
-      const sessions = new Set(ptys.map((p) => p.pid));
       for (const name of fs.readdirSync("/proc")) {
-        if (!/^\d+$/.test(name)) continue;
-        if (sessions.has(sessionOf(Number(name)))) out.push(Number(name));
+        if (/^\d+$/.test(name) && sessions.has(sessionOf(Number(name)))) out.add(Number(name));
       }
-    } else {
+    } else if (ptys.length) {
       // No /proc: go by the terminal device each process is attached to.
       const ttys = new Set(ptys.map((p) => String((p as unknown as { ptsName?: string }).ptsName ?? "").replace(/^\/dev\//, "")).filter(Boolean));
       const table = execFileSync("ps", ["-A", "-o", "pid=,tty="], { encoding: "utf8", timeout: 2000 });
       for (const line of table.split("\n")) {
         const [pid, tty] = line.trim().split(/\s+/);
-        if (pid && tty && ttys.has(tty)) out.push(Number(pid));
+        if (pid && tty && ttys.has(tty)) out.add(Number(pid));
       }
     }
   } catch {
-    /* the shells themselves are still signalled below */
+    /* the shells themselves are still signalled */
   }
-  for (const p of ptys) if (!out.includes(p.pid)) out.push(p.pid);
-  return out;
+  for (const p of ptys) out.add(p.pid);
+  return [...out];
 }
 
 /** The session a process belongs to (Linux), or -1 when it is gone. */
@@ -287,14 +286,6 @@ function signal(pid: number, sig: NodeJS.Signals | 0): boolean {
   }
 }
 
-/** Kills what did not leave on a hangup. `sessions` guards against a pid that has since been reused. */
-function killLeft(pids: number[], sessions: Set<number>): void {
-  for (const pid of pids) {
-    if (process.platform === "linux" && !sessions.has(sessionOf(pid))) continue;
-    signal(pid, "SIGKILL");
-  }
-}
-
 /**
  * Ends the shells and everything in their sessions: a hangup first, as when a
  * terminal window is closed, then a kill for whatever ignored it. `wait` does
@@ -302,9 +293,9 @@ function killLeft(pids: number[], sessions: Set<number>): void {
  */
 function endProcesses(ptys: IPty[], wait: boolean): void {
   if (!ptys.length) return;
-  const pids = sessionPids(ptys);
   const sessions = new Set(ptys.map((p) => p.pid));
-  for (const pid of pids) signal(pid, "SIGHUP");
+  const first = WINDOWS ? [] : sessionPids(sessions, ptys);
+  for (const pid of first) signal(pid, "SIGHUP");
   for (const pty of ptys) {
     try {
       // Closing our end of the terminal is what tells the system the terminal is gone.
@@ -316,13 +307,15 @@ function endProcesses(ptys: IPty[], wait: boolean): void {
     }
   }
   if (WINDOWS) return;
+  // Looked up again where that is possible: the shell may have started something between the first look and its hangup.
+  const left = (): number[] => (process.platform === "linux" ? sessionPids(sessions, []) : first).filter((pid) => signal(pid, 0));
   if (!wait) {
-    setTimeout(() => killLeft(pids, sessions), KILL_MS).unref();
+    setTimeout(() => left().forEach((pid) => signal(pid, "SIGKILL")), KILL_MS).unref();
     return;
   }
   const nap = new Int32Array(new SharedArrayBuffer(4));
-  for (let i = 0; i < 20 && pids.some((pid) => signal(pid, 0)); i++) Atomics.wait(nap, 0, 0, 10);
-  killLeft(pids, sessions);
+  for (let i = 0; i < 20 && left().length; i++) Atomics.wait(nap, 0, 0, 10);
+  left().forEach((pid) => signal(pid, "SIGKILL"));
 }
 
 // ---- the service ------------------------------------------------------------------
@@ -634,6 +627,16 @@ export function termService(app: App): Service {
       if (!fs.existsSync(t.dir)) throw new Error("The project folder is missing");
       start(t, clampInt(cols, 2, 500, t.cols), clampInt(rows, 1, 300, t.rows));
       retitle(t);
+    },
+
+    clear(sid) {
+      const t = find(sid);
+      flush(t);
+      // The line being typed on stays: it is the prompt.
+      const keep = t.buf.slice(Math.max(t.buf.lastIndexOf("\n") + 1, t.buf.length - 4096));
+      noteModes(t.modes, t.buf.slice(0, t.buf.length - keep.length));
+      t.base = end(t) - keep.length;
+      t.buf = keep;
     },
 
     close(sid) {

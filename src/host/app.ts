@@ -21,7 +21,7 @@ import type { AppApi, AppState, ChatConfigPatch, DirListing, PreviewState, Queue
 import { JsonFile } from "./disk";
 import { AppEditor } from "./editor";
 import { SettingsStore, type AppSettings } from "./settings";
-import { id, samePath, Store, type ChatStore } from "./store";
+import { devServerAddress, id, samePath, Store, type ChatStore } from "./store";
 
 /** What only the surrounding program can do: Electron supplies these, a browser tab gets fallbacks. */
 export interface Platform {
@@ -87,6 +87,8 @@ export class App {
   private update: UpdateState | undefined;
   private statePending = false;
   private disposed = false;
+  /** Set once everything has been saved and stopped: nothing may write after that. */
+  private closed = false;
   private contexts = new Map<string, string>();
   readonly log: (line: string) => void;
   /**
@@ -373,6 +375,8 @@ export class App {
 
   /** Turns the engine's account of a turn into chat events. */
   private journal(s: Session, e: Journal): void {
+    // A process on its way out can still report after the app has saved and closed: that must not schedule another write.
+    if (this.closed) return;
     if (e.type === "start") {
       const chat = e.chat ?? s.chats.ensure().id;
       s.turns.set(e.turn, chat);
@@ -388,7 +392,8 @@ export class App {
       this.pushState();
       return;
     }
-    const chat = s.turns.get(e.turn);
+    // An undo comes after its turn has ended and been let go of: the chat is found by the turn it holds.
+    const chat = s.turns.get(e.turn) ?? (e.type === "undone" ? s.chats.list().find((c) => c.items.some((i) => i.kind === "agent" && i.id === e.turn))?.id : undefined);
     if (!chat) return;
     switch (e.type) {
       case "end":
@@ -499,17 +504,19 @@ export class App {
     const images = (Array.isArray(req?.images) ? req.images : []).filter((i) => typeof i === "string" && i.startsWith("data:image/") && i.length < MAX_IMAGE_CHARS).slice(0, MAX_IMAGES);
     if (!text.trim() && images.length === 0) return { error: "Nothing to send" };
     if (req.scratch || !this.current) return this.newProject(text, images);
+    // Checked here, not when the message is used: a queued one is handed over later, where nothing could catch a bad list.
+    const files = Array.isArray(req.files) ? req.files.filter((f) => typeof f === "string").slice(0, 20) : undefined;
     const s = await this.ensureSession(this.current);
     const chat = (typeof req.chat === "string" ? s.chats.get(req.chat) : undefined) ?? s.chats.ensure();
     if (s.tasks.chatBusy(chat.id)) {
       const queue = s.queues.get(chat.id) ?? [];
       if (queue.length >= 20) return { error: "Too many messages are waiting" };
-      queue.push({ id: id(), text, images, files: req.files });
+      queue.push({ id: id(), text, images, files });
       s.queues.set(chat.id, queue);
       this.pushState();
       return { chat: chat.id };
     }
-    this.dispatch(s, chat, text, images, { files: req.files, plan: req.plan });
+    this.dispatch(s, chat, text, images, { files, plan: req.plan === true });
     this.pushState();
     return { chat: chat.id };
   }
@@ -626,7 +633,8 @@ export class App {
           for (const item of s.chats.get(chat)?.items ?? []) {
             if (item.kind !== "agent") continue;
             const block = item.blocks.find((b) => b.type === "ask" && b.id === ask);
-            if (block?.type === "ask") rule = block.rule;
+            // Only a question that is still open can be answered "always": a stale button must not add a rule.
+            if (block?.type === "ask" && block.state === "pending") rule = block.rule;
           }
           if (rule) {
             const rules = this.store.project(s.root)?.rules ?? [];
@@ -726,12 +734,14 @@ export class App {
       setDevServer: async (url) => {
         const root = this.current;
         if (!root) return;
-        const clean = typeof url === "string" ? url.trim() : "";
-        if (clean && !/^https?:\/\/[^\s/]+/i.test(clean)) throw new Error("Use an address like http://localhost:3000");
-        this.store.patch(root, { devServerUrl: clean || undefined });
+        const given = typeof url === "string" ? url.trim() : "";
+        // The proxy is built around this address: one it cannot parse would stop the project from opening at all.
+        const clean = given ? devServerAddress(given) : "";
+        if (clean === null) throw new Error("Use an address like http://localhost:3000");
         // Managed and external servers are wired differently: start the project over with the new choice.
         const s = this.sessions.get(root);
         if (s && s.tasks.busy > 0) throw new Error("Wait for the running turn to finish, then try again");
+        this.store.patch(root, { devServerUrl: clean || undefined });
         await this.disposeSession(root);
         if (this.current === root) {
           const fresh = await this.ensureSession(root);
@@ -801,7 +811,7 @@ export class App {
         this.pushState();
       },
       saveUi: (key, value) => {
-        if (typeof key !== "string" || key.length > 200) return;
+        if (typeof key !== "string" || key.length > 200 || key === "__proto__") return;
         if (value === undefined || value === null) delete this.ui.value[key];
         else {
           if (JSON.stringify(value).length > 200_000) return;
@@ -826,6 +836,7 @@ export class App {
     this.ui.flush();
     await Promise.all([...this.sessions.keys()].map((dir) => this.disposeSession(dir)));
     this.store.flush();
+    this.closed = true;
     this.listeners.clear();
   }
 }

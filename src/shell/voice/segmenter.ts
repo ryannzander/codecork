@@ -42,7 +42,7 @@ const STAY_BELOW_START_DB = 5;
 const QUIETEST_SPEECH_DB = -52;
 const ASSUMED_FLOOR_DB = -60;
 const FLOOR_MIN_DB = -75;
-const FLOOR_MAX_DB = -38;
+const FLOOR_MAX_DB = -20;
 /** The floor is the quietest frame of the last FLOOR_SPANS half-seconds. */
 const FLOOR_SPAN_FRAMES = 25;
 const FLOOR_SPANS = 6;

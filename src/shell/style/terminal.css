@@ -1,1 +1,69 @@
-/* terminal */
+@import "@xterm/xterm/css/xterm.css";
+
+/* ---- terminal colours ------------------------------------------------------
+   The sixteen colours programs ask for by name, in both themes. Read by the
+   terminal at run time (xterm takes colours as values, not as CSS). */
+:root {
+  --term-black: #2b2b2b;
+  --term-red: var(--red);
+  --term-green: var(--green);
+  --term-yellow: var(--amber);
+  --term-blue: #6f9df0;
+  --term-magenta: #c58fdb;
+  --term-cyan: #5cc5c9;
+  --term-white: #c8c8c8;
+  --term-bright-black: #707070;
+  --term-bright-red: #f0837e;
+  --term-bright-green: #6fd6a3;
+  --term-bright-yellow: #e8bd66;
+  --term-bright-blue: #8fb4f5;
+  --term-bright-magenta: #d6a9e6;
+  --term-bright-cyan: #7fd7da;
+  --term-bright-white: #f2f2f2;
+  --term-selection: #d9775759;
+  --term-selection-idle: #d9775733;
+  --term-scroll: #2b2b2b;
+  --term-scroll-hover: #3a3a3a;
+}
+:root[data-theme="light"] {
+  --term-black: #1b1b1a;
+  --term-blue: #2f6fdb;
+  --term-magenta: #9a4fb8;
+  --term-cyan: #17878c;
+  --term-white: #8a8a87;
+  --term-bright-black: #555553;
+  --term-bright-red: #e0554f;
+  --term-bright-green: #23a86b;
+  --term-bright-yellow: #c08a1e;
+  --term-bright-blue: #4a86ea;
+  --term-bright-magenta: #b06ccc;
+  --term-bright-cyan: #2a9da2;
+  --term-bright-white: #b3b3af;
+  --term-selection: #c8623f4d;
+  --term-selection-idle: #c8623f26;
+  --term-scroll: #e2e2e0;
+  --term-scroll-hover: #cfcfcc;
+}
+
+/* ---- terminal -------------------------------------------------------------- */
+.term { position: relative; display: flex; flex-direction: column; height: 100%; min-width: 0; padding: 2px 2px 8px 12px; background: var(--bg); }
+/* The screen itself has no padding: its size is what the shell is told. */
+.term-screen { flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
+.term .xterm { height: 100%; }
+.term .xterm .xterm-viewport { background-color: transparent !important; }
+/* The same slim thumb as every other scrollbar in the app. */
+.term .xterm .xterm-scrollable-element > .scrollbar > .slider { border: 3px solid transparent; border-radius: 10px; background-clip: content-box; }
+.term-note { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; background: var(--bg); color: var(--text-2);
+  text-align: center; }
+.term-note span { max-width: 420px; overflow-wrap: anywhere; }
+
+/* ---- dev server log --------------------------------------------------------- */
+.logs { display: flex; flex-direction: column; height: 100%; min-width: 0; }
+.logs-bar { height: 32px; flex: none; display: flex; align-items: center; gap: 2px; padding: 0 6px 0 12px; }
+.logs-dot { width: 6px; height: 6px; border-radius: 50%; flex: none; margin-right: 6px; background: var(--text-4); }
+.logs-dot.ok { background: var(--green); }
+.logs-dot.busy { background: var(--amber); animation: pulse 1.2s ease-in-out infinite; }
+.logs-dot.bad { background: var(--red); }
+.logs-status { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); font-size: 12px; }
+.logs-body { flex: 1; min-height: 0; height: auto; }
+.logs-empty { position: absolute; inset: 0; display: grid; place-items: center; padding: 24px; color: var(--text-3); font-size: 12px; text-align: center; pointer-events: none; }

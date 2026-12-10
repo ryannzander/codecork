@@ -14,7 +14,7 @@
  * FAKE_CLOUD_MODE (or the file named by FAKE_CLOUD_MODE_FILE, read on every run) is a comma list of:
  *   signed-out, api-key, old, untrusted, setup, teleport-dirty, teleport-fail, no-auth-command
  * A task containing FAKE:<name> picks a one-off behaviour:
- *   FAKE:garbage  FAKE:hang  FAKE:fail  FAKE:branch  FAKE:slow  FAKE:stay  FAKE:tui  FAKE:nourl
+ *   FAKE:garbage  FAKE:hang  FAKE:fail  FAKE:branch  FAKE:slow  FAKE:stay  FAKE:spin  FAKE:tui  FAKE:nourl  FAKE:halves
  * A follow-up containing FAKE:archived or FAKE:missing fails the way the real CLI words it.
  *
  * FAKE_CLOUD_LOG=<file> appends one JSON line per run (args, cwd, whether stdout is a terminal, stdin).
@@ -105,13 +105,22 @@ async function trustDialog() {
   process.stdin.setRawMode?.(true);
   process.stdin.resume();
   let at = 0;
-  const gap = (s) => s.replace(/ /g, "\x1b[1C");
+  // The real dialog jumps to a column before every word instead of printing spaces.
+  const gap = (s) => {
+    let col = 1;
+    return s.split(" ").map((word) => {
+      const at = col;
+      col += word.length + 1;
+      return word ? `\x1b[${at}G${word}` : "";
+    }).join("");
+  };
   const draw = () => {
     out("\x1b[2J\x1b[H");
     out(`${gap(" Accessing workspace:")}\r\n\r\n ${process.cwd()}\r\n\r\n`);
     out(`${gap(" Quick safety check: Is this a project you created or one you trust?")}\r\n\r\n`);
     out(`${gap(" Claude Code'll be able to read, edit, and execute files here.")}\r\n\r\n`);
-    out(` ${at === 0 ? "❯" : " "} ${gap("No, exit")}\r\n ${at === 1 ? "❯" : " "} ${gap("Yes, I trust this folder")}\r\n\r\n`);
+    const option = (on, label) => `${on ? "\x1b[2G\x1b[38;5;153m❯" : ""}${gap(`   ${label}`)}\x1b[39m\r\n`;
+    out(`${option(at === 0, "No, exit")}${option(at === 1, "Yes, I trust this folder")}\r\n`);
     out(gap(" enter to confirm · esc to cancel\r\n"));
   };
   for (;;) {
@@ -163,6 +172,13 @@ async function createSession(task) {
     out("Error: Unable to create cloud session\r\n");
     process.exit(1);
   }
+  // A busy indicator that never pauses, before and after the session is named.
+  if (task.includes("FAKE:spin")) {
+    const frames = ["|", "/", "-", "\\"];
+    let n = 0;
+    setInterval(() => out(`\x1b[20;1H\x1b[2K${frames[n++ % 4]} Working`), 25);
+    await sleep(500);
+  }
   const id = newId();
   const title = task.replace(/FAKE:\w+/g, "").replace(/\s+/g, " ").trim().slice(0, 50) || "Untitled";
   if (task.includes("FAKE:branch")) out("Branch feature/login is not on GitHub, so this session starts from the default branch main.\r\n");
@@ -171,13 +187,18 @@ async function createSession(task) {
     out(`\x1b[?1049h\x1b[2J\x1b[3;2H\x1b[1mCreated\x1b[1Ccloud\x1b[1Csession:\x1b[0m\x1b[1C${title.replace(/ /g, "\x1b[1C")}`);
     out(`\x1b[4;2HView:\x1b[1C\x1b]8;;https://claude.ai/code/${id}\x07https://claude.ai/code/${id}?from=cli&m=0\x1b]8;;\x07`);
     out(`\x1b[5;2HResume\x1b[1Cwith:\x1b[1Cclaude\x1b[1C--teleport\x1b[1C${id}\x1b[6;1H`);
+  } else if (task.includes("FAKE:halves")) {
+    // The link arrives in two pieces, a moment apart.
+    out(`Created cloud session: ${title}\r\nView: https://claude.ai/code/${id.slice(0, 14)}`);
+    await sleep(120);
+    out(`${id.slice(14)}?from=cli&m=0\r\nResume with: claude --teleport ${id}\r\n`);
   } else if (task.includes("FAKE:nourl")) {
     out(`Created cloud session: ${title}\r\nResume with: claude --teleport ${id}\r\n`);
   } else {
     out(`Created cloud session: ${title}\r\nView: https://claude.ai/code/${id}?from=cli&m=0\r\nResume with: claude --teleport ${id}\r\n`);
   }
   note({ event: "created", id });
-  if (task.includes("FAKE:stay")) await sleep(600_000);
+  if (task.includes("FAKE:stay") || task.includes("FAKE:spin")) await sleep(600_000);
   process.exit(0);
 }
 
