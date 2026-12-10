@@ -246,14 +246,8 @@ export class DevServer extends EventEmitter<Events> {
     if (!child) return;
     this.child = child;
     const startedAt = Date.now();
-    // A folder that was deleted while this was starting cannot be started in: that is a failed start, not a crash of the app.
-    child.once("error", (err) => {
-      exited = 1;
-      if (this.child !== child) return;
-      this.child = undefined;
-      log(`dev: could not start: ${err.message}`);
-      this.set("failed", "The dev server could not be started. Its folder may be gone.");
-    });
+    // A program that could not be started never exits; the wait below must still end. (`spawn` says why.)
+    child.once("error", () => (exited = 1));
     child.once("exit", (code) => {
       exited = code;
       // Whatever it left behind goes with it: a script that ends while its server runs on would never be stopped.
@@ -350,7 +344,10 @@ export class DevServer extends EventEmitter<Events> {
     child.stderr?.on("data", onData);
     child.once("error", (err: NodeJS.ErrnoException) => {
       const program = parsed.argv[0] ?? command;
-      const text = err.code === "ENOENT" ? `${program}: command not found. Is it installed and on your PATH?` : `${program}: ${err.message}`;
+      // "Not found" is also what a missing folder gives: a worktree deleted in a terminal just as its preview starts.
+      const gone = err.code === "ENOENT" && !fs.existsSync(cwd);
+      const text = gone ? "The dev server could not be started. Its folder may be gone." : err.code === "ENOENT" ? `${program}: command not found. Is it installed and on your PATH?` : `${program}: ${err.message}`;
+      this.opts.log(`dev: could not start: ${err.message}`);
       this.tail += `\n${text}\n`;
       this.emit("log", `${text}\n`);
       if (this.child === child) {
