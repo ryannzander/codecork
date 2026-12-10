@@ -40,6 +40,8 @@ export interface PopoverOptions {
 /** Shows `content` next to `anchor` (an element, or a point for context menus). Returns the close function. */
 export function popover(anchor: HTMLElement | { x: number; y: number }, content: HTMLElement, opts: PopoverOptions = {}): () => void {
   closeCurrent?.();
+  // One at a time: a menu that is still fading out gives way at once to the next, so two are never on top of each other.
+  for (const old of document.querySelectorAll(".popover[data-leaving]")) old.remove();
   const el = h("div", { class: `popover ${opts.cls ?? ""}`.trim() }, content);
   document.body.append(el);
   const a = anchor instanceof HTMLElement ? anchor.getBoundingClientRect() : new DOMRect(anchor.x, anchor.y, 0, 0);

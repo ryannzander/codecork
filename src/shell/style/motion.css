@@ -111,8 +111,12 @@
 /* A tab brought to the front fades up instead of cutting in. */
 :root.live .pane.active > * { transition: opacity var(--dur-snap) ease-out; }
 @starting-style { :root.live .pane.active > * { opacity: 0; } }
-/* What is on its way out, or being covered, is already there: it does not fade up first. */
-:root.live .pane[data-leaving] > *, :root.live .pane.fading > * { transition: none; }
+/* What is on its way out, or being covered, is already there: nothing in it fades up or arrives first. */
+:root.live .pane[data-leaving] *, :root.live .pane.fading * { transition: none !important; }
+/* The same for a pane brought back to the front: its contents arrived long ago. Only the pane as a
+   whole fades up, and not even that when it is carried back as one piece (dock.ts sets both for two frames). */
+:root.live .pane.again > * * { transition: none !important; }
+:root.live .pane.whole > * { transition: none !important; }
 .group.gone.fading .tabs { visibility: visible; }
 /* A dragged splitter is exactly under the pointer: nothing eases. */
 .dock.resizing .pane.active > *, .dock.resizing * { transition: none !important; }

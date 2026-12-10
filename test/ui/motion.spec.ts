@@ -154,9 +154,15 @@ test.describe("motion", () => {
     // A menu.
     const project = page.locator(".titlebar .project");
     await project.click();
-    await page.keyboard.press("Escape");
-    await project.click();
-    await expect(page.locator(".popover:not([data-leaving])")).toHaveCount(1);
+    await expect(page.locator(".popover")).toHaveCount(1);
+    // Closed and opened again in the same breath: the one fading out gives way, so there are never two.
+    const together = await page.evaluate(() => {
+      (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      const leaving = document.querySelectorAll(".popover[data-leaving]").length;
+      document.querySelector<HTMLElement>(".titlebar .project")!.click();
+      return { leaving, menus: document.querySelectorAll(".popover").length, open: document.querySelectorAll(".popover:not([data-leaving])").length };
+    });
+    expect(together).toEqual({ leaving: 1, menus: 1, open: 1 });
     await app.rest();
     await expect(page.locator(".popover")).toHaveCount(1);
     await expect(page.locator(".popover")).toHaveCSS("opacity", "1");
@@ -232,6 +238,39 @@ test.describe("motion", () => {
     await page.keyboard.type("hello");
     await expect(page.locator(".composer textarea").first()).toHaveValue("hello");
   });
+});
+
+test("an arrival happens once: its mark comes off, and a pane that comes back replays nothing inside it", async ({ app }) => {
+  const page = app.page;
+  const id = await app.send(script([{ say: "An answer." }], "hello"));
+  // While it is arriving it is marked...
+  await expect(app.chat(id).locator(".user")).toHaveCount(1);
+  await app.idle(id);
+  await app.rest();
+  // ...and afterwards it is not, or it would arrive again every time its tab came back to the front.
+  await expect(page.locator(".fresh, [data-new]")).toHaveCount(0);
+
+  // What moves inside any pane, apart from the pane itself being carried.
+  const inside = (): Promise<string[]> =>
+    page.evaluate(() =>
+      document
+        .getAnimations()
+        .filter((a) => a.effect?.getComputedTiming().iterations !== Infinity)
+        .map((a) => (a.effect as KeyframeEffect).target as Element | null)
+        .filter((el): el is Element => !!el && !!el.closest(".dock-panes > .pane") && !el.matches(".dock-panes > .pane"))
+        .map((el) => el.className),
+    );
+  // Covered by a pane that fills the window, and uncovered again: the hint over the preview and the
+  // rest of what is in the covered pane do not make their entrance a second time.
+  await app.press("mod+shift+m");
+  expect(await app.moving()).toBe(true);
+  expect(await inside()).toEqual([]);
+  await app.rest();
+  await app.press("mod+shift+m");
+  expect(await app.moving()).toBe(true);
+  expect(await inside()).toEqual([]);
+  await app.rest();
+  await nothingLeftBehind(app);
 });
 
 // A reply is redrawn whole when it ends. Drawn a frame earlier with all its text, the new copy used to

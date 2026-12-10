@@ -6,7 +6,7 @@ import { elapsed, esc, frame, h } from "../dom";
 import { icons } from "../icons";
 import { markdown } from "../markdown";
 import { toast } from "../menu";
-import { reduced, swap } from "../motion";
+import { arrive, reduced, swap } from "../motion";
 import type { PaneHandle, PaneKind, PaneView } from "../panes";
 import { app } from "../rpc";
 import { changed, chatChanged, getChat, loadChat, state } from "../store";
@@ -233,7 +233,7 @@ class ChatView implements PaneView {
     if (prev) swap(prev, next, ".tools");
     else {
       this.inner.querySelector(".plan-cta")?.remove();
-      next.classList.add("fresh");
+      arrive(next);
       this.inner.append(next);
     }
     this.nodes.set(id, next);

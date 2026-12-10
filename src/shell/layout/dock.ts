@@ -27,6 +27,8 @@ interface Mounted {
   title: string;
   badge: Badge;
   shown: boolean;
+  /** It has been in front before: brought back, it is simply there (see `again` in render). */
+  seen?: boolean;
 }
 
 interface Frame {
@@ -550,6 +552,18 @@ export class Dock {
           if (shown && this.retired && this.before?.max === null) this.retired.set(`pane ${pane}`, { el: m.wrap, box: shown.box });
         }
         place(m.wrap, rect);
+        if (active && !m.wrap.classList.contains("active")) {
+          // Brought back to the front, what is inside it does not arrive a second time: only the pane
+          // as a whole fades up. Back from behind a pane that filled the window, not even that, since
+          // the pane is carried as one piece.
+          if (m.seen && !calm()) {
+            const back = this.before?.max != null && l.max === null;
+            const marks = back ? ["again", "whole"] : ["again"];
+            m.wrap.classList.add(...marks);
+            requestAnimationFrame(() => requestAnimationFrame(() => m.wrap.classList.remove(...marks)));
+          }
+          m.seen = true;
+        }
         m.wrap.classList.toggle("active", active);
         m.wrap.classList.toggle("focused", active && l.focus === g.id);
         if (active !== m.shown) {

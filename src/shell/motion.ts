@@ -374,6 +374,7 @@ export class ListMotion {
         shift(el, drift);
       } else if (!first) {
         el.dataset.new = "";
+        unmarkLater(el);
       }
     }
     if (this.opts.exits && !first) {
@@ -457,6 +458,31 @@ export function smoothList(host: HTMLElement, opts: ListOptions): ListMotion {
 
 // ---- parts of a redrawn block ------------------------------------------------------------------
 
+/**
+ * An entrance hangs on a mark that says "this has just arrived" (`[data-new]`, or a class). The mark
+ * comes off once the entrance is over: an animation starts again whenever its element is shown
+ * again (a tab brought back to the front), and what arrived a minute ago must not arrive twice.
+ */
+function unmarkLater(el: HTMLElement, cls?: string): void {
+  requestAnimationFrame(() => {
+    const over = (): void => {
+      if (cls) el.classList.remove(cls);
+      delete el.dataset.new;
+      for (const part of el.querySelectorAll<HTMLElement>("[data-new]")) delete part.dataset.new;
+    };
+    const entrances = el.isConnected ? el.getAnimations({ subtree: true }).filter((a) => !endless(a)) : [];
+    if (entrances.length === 0) over();
+    else void Promise.allSettled(entrances.map((a) => a.finished)).then(over);
+  });
+}
+
+/** Lets something new make its entrance (whatever CSS gives the class), once. */
+export function arrive(el: HTMLElement, cls = "fresh"): void {
+  if (calm()) return;
+  el.classList.add(cls);
+  unmarkLater(el, cls);
+}
+
 const partKey = (el: Element): string => `${el.tagName}.${el.classList[0] ?? ""}`;
 
 /** Marks what `next` has that `prev` did not, so only the new parts make an entrance. */
@@ -514,6 +540,7 @@ export function swap(prev: HTMLElement, next: HTMLElement, into?: string): void 
     if (key && typeof a.currentTime === "number") times.set(key, a.currentTime);
   }
   prev.replaceWith(next);
+  unmarkLater(next);
   if (times.size === 0) return;
   for (const a of next.getAnimations({ subtree: true })) {
     const key = loopKey(a);
