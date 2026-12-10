@@ -98,7 +98,9 @@ describe("DevServer with a Run setting", () => {
     await t.dev.start();
     expect(t.dev.state).toBe("ready");
     expect(t.dev.url).toBe(`http://localhost:${t.read("server.port")}`);
-    expect(t.lines.join("\n")).toContain(`dev: answering on ${t.dev.url}`);
+    // Said only when it is not the port that was offered: now and then the system hands the server that very one.
+    const offered = /, offered (\S+)/.exec(t.lines.join("\n"))?.[1];
+    if (offered !== t.dev.url) expect(t.lines.join("\n")).toContain(`dev: answering on ${t.dev.url}`);
 
     const u = make({ command: "node server.js 0", env: { SAY: "port" } });
     await u.dev.start();

@@ -616,10 +616,12 @@ describe("the schedule", () => {
 
 describe("when something is gone", () => {
   it("a project folder that no longer exists fails the run with the reason, once per reason", async () => {
-    const r = await rig();
+    // On the home screen: Windows will not delete a folder the app still has open, and nobody can there either.
+    const r = await rig({ open: false });
+    await waitFor(() => (r.host.app as unknown as { sessions: Map<string, unknown> }).sessions.size === 0, "the closed project to be let go");
     const s = stub(r);
     const task = make(r, { schedule: { kind: "hours", every: 1, minute: 0 } });
-    fs.rmSync(r.project, { recursive: true, force: true });
+    fs.rmSync(r.project, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
     expect(r.api.list().tasks[0]!.problem).toBe("The project's folder is missing.");
     r.clock.advance(3 * HOUR);
     expect(s.started).toEqual([]);
