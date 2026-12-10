@@ -3,7 +3,7 @@
  * scripts, and a websocket for everything after that. Bound to loopback, and
  * every request has to carry the token the page was opened with.
  */
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import * as fs from "node:fs";
 import * as http from "node:http";
 import type { AddressInfo } from "node:net";
@@ -51,7 +51,7 @@ export class Server {
   private readonly shellDir: string;
   private port = 0;
   /** Files are read once; the bundle does not change while the app runs. */
-  private readonly cache = new Map<string, { body: Buffer; type: string }>();
+  private readonly cache = new Map<string, { body: Buffer; type: string; etag: string }>();
 
   constructor(
     private readonly app: App,
@@ -160,7 +160,7 @@ export class Server {
       return;
     }
     if (url.pathname.startsWith("/shell/")) {
-      this.file(res, url.pathname.slice("/shell/".length), req.method === "HEAD");
+      this.file(req, res, url.pathname.slice("/shell/".length), req.method === "HEAD");
       return;
     }
     res.writeHead(404).end();
@@ -207,13 +207,16 @@ ${this.preloads()}<style>${css ? css.body.toString("utf8") : ""}</style>
     return ["main.js", ...chunks].map((f) => `<link rel="modulepreload" href="/shell/${f}">\n`).join("");
   }
 
-  private read(rel: string): { body: Buffer; type: string } | null {
+  private read(rel: string): { body: Buffer; type: string; etag: string } | null {
     const hit = this.cache.get(rel);
     if (hit) return hit;
     const full = path.join(this.shellDir, rel);
     if (path.relative(this.shellDir, full).startsWith("..")) return null;
     try {
-      const entry = { body: fs.readFileSync(full), type: TYPES[path.extname(full)] ?? "application/octet-stream" };
+      const body = fs.readFileSync(full);
+      // A name for this exact content, so the window can keep its copy (and the compiled code that goes with it) between launches.
+      const etag = body.length > BIG ? `"${body.length}-${Math.round(fs.statSync(full).mtimeMs)}"` : `"${createHash("sha1").update(body).digest("base64url").slice(0, 22)}"`;
+      const entry = { body, type: TYPES[path.extname(full)] ?? "application/octet-stream", etag };
       // Development builds are rewritten under a running server; only cache what cannot change.
       // Nor anything large (the speech runtime is 27 MB and wanted once in a blue moon).
       if (process.env.CODECORK_DEV !== "1" && entry.body.length <= BIG) this.cache.set(rel, entry);
@@ -223,7 +226,7 @@ ${this.preloads()}<style>${css ? css.body.toString("utf8") : ""}</style>
     }
   }
 
-  private file(res: http.ServerResponse, rel: string, head: boolean): void {
+  private file(req: http.IncomingMessage, res: http.ServerResponse, rel: string, head: boolean): void {
     let decoded: string;
     try {
       decoded = decodeURIComponent(rel);
@@ -236,7 +239,12 @@ ${this.preloads()}<style>${css ? css.body.toString("utf8") : ""}</style>
       res.writeHead(404).end();
       return;
     }
-    res.writeHead(200, { "content-type": entry.type, "content-length": entry.body.length, "cache-control": "no-cache", "x-content-type-options": "nosniff" });
+    // "no-cache" means "ask before using your copy": the answer is a short "still the same" unless the file changed.
+    if (req.headers["if-none-match"] === entry.etag) {
+      res.writeHead(304, { etag: entry.etag, "cache-control": "no-cache" }).end();
+      return;
+    }
+    res.writeHead(200, { "content-type": entry.type, "content-length": entry.body.length, "cache-control": "no-cache", etag: entry.etag, "x-content-type-options": "nosniff" });
     res.end(head ? undefined : entry.body);
   }
 

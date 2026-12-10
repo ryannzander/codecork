@@ -499,8 +499,9 @@ describe("the files service", () => {
     await sleep(50);
     host.messages.length = 0;
     fs.writeFileSync(path.join(root, "src", "from-outside.ts"), "x");
-    const changed = await waitFor(() => host.pushes("files", "changed")[0] as { dirs: string[]; files: string[] } | undefined, "a push about the new file", 4000);
-    expect(changed.files).toContain("src/from-outside.ts");
+    // macOS also reports, late, what earlier tests did just before the watch began: wait for the push that names this file.
+    type Changed = { dirs: string[]; files: string[] };
+    const changed = await waitFor(() => (host.pushes("files", "changed") as Changed[]).find((c) => c.files.includes("src/from-outside.ts")), "a push about the new file", 8000);
     expect(changed.dirs).toContain("src");
     fs.rmSync(path.join(root, "src", "from-outside.ts"));
     await expect(host.files("watch")).resolves.toBeUndefined();

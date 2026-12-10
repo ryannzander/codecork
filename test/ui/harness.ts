@@ -791,9 +791,14 @@ export class AppPage {
     for (;;) {
       const s = await this.snap();
       const now = JSON.stringify([s.groups, s.panes, s.sashes, s.maxed]);
-      // The first frame of a new group is transparent; it is settled once it has faded in.
-      const entering = await this.page.evaluate(() => !!document.querySelector(".dock .group.enter"));
-      same = now === last && (this.still || (!s.animating && !entering)) ? same + 1 : 0;
+      // A new group fades in, and groups glide to their places: it is settled once nothing is on its way.
+      const moving = await this.page.evaluate(() => {
+        const dock = document.querySelector(".dock");
+        if (!dock) return false;
+        const gliding = dock.getAnimations({ subtree: true }).some((a) => a instanceof CSSTransition && a.effect instanceof KeyframeEffect && !!a.effect.target?.matches(".group, .pane, .sash, .drop-hint"));
+        return gliding || !!dock.querySelector(".group.enter");
+      });
+      same = now === last && !moving && (this.still || !s.animating) ? same + 1 : 0;
       last = now;
       if (same >= 2) return s;
       if (Date.now() - started > 5000) throw new Error("the dock never stopped moving");

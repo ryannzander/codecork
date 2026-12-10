@@ -201,6 +201,12 @@ describe("what the server serves", () => {
     const js = await request("/shell/main.js");
     expect(js).toMatchObject({ status: 200, body: "console.log('shell');\n" });
     expect(js.headers).toMatchObject({ "content-type": "text/javascript; charset=utf-8", "content-length": "22", "cache-control": "no-cache", "x-content-type-options": "nosniff" });
+    // The window may keep its copy: asked again with the tag it was given, the answer is "still the same", with no body.
+    const tag = js.headers.etag as string;
+    expect(tag).toMatch(/^"[\w-]{22}"$/);
+    expect(await request("/shell/main.js", { headers: { "if-none-match": tag } })).toMatchObject({ status: 304, body: "" });
+    expect((await request("/shell/main.js", { headers: { "if-none-match": '"something-else"' } })).status).toBe(200);
+    expect((await request("/shell/main.css")).headers.etag).not.toBe(tag);
     expect((await request("/shell/main.css")).headers["content-type"]).toBe("text/css; charset=utf-8");
     expect((await request("/shell/deep/model.onnx")).headers["content-type"]).toBe("application/octet-stream");
     expect((await request("/shell/data.unknown")).headers["content-type"]).toBe("application/octet-stream");

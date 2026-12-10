@@ -5,7 +5,7 @@
  *
  *   MONKEY_SEEDS=12345 MONKEY_OPS=500 npm run test:ui -- monkey
  */
-import { describeLayout, expect, test, type AppPage, type Box, type GroupSnap, type LayoutSnap, type TabSnap } from "./harness";
+import { describeLayout, expect, layoutProblems, test, type AppPage, type Box, type GroupSnap, type LayoutSnap, type TabSnap } from "./harness";
 import { all, focused, live, tabs } from "./windows";
 
 const SEEDS = (process.env.MONKEY_SEEDS ?? "20261210,7,424242")
@@ -290,7 +290,12 @@ test.describe("window monkey", () => {
           next = await app.layout();
           await keyboardSettles(app);
         } catch (err) {
-          fail(i, (err as Error).message);
+          // Was that a moment in passing, or is the window stuck like this?
+          await app.page.waitForTimeout(600);
+          const later = await app.snap();
+          const still = layoutProblems(later);
+          const motion = await app.page.evaluate(() => ({ reduced: matchMedia("(prefers-reduced-motion: reduce)").matches, animate: !!document.querySelector(".dock.animate"), running: document.getAnimations().length }));
+          fail(i, `${(err as Error).message}\n\nhalf a second later: ${still.length ? `still broken (${still.join("; ")})` : "sound again"}; focus on ${JSON.stringify(later.focus)}; ${JSON.stringify(motion)}\n${describeLayout(later)}`);
           return;
         }
         if (!all(next).some((p) => p.startsWith("chat:"))) fail(i, "there is no chat left to type into");
