@@ -142,11 +142,27 @@ class Rig {
 }
 
 /** Processes take a moment to go after their terminal has closed: one that ignores the hangup is killed 300 ms later. */
-const nothingLeft = (): Promise<unknown> =>
-  waitFor(() => {
-    const all = procs();
-    return leftovers(all).length === 0 && sleepers(all).length === 0;
-  }, "the closed terminals' processes to go");
+const nothingLeft = async (): Promise<void> => {
+  let left: Proc[] = [];
+  try {
+    await waitFor(() => {
+      const all = procs();
+      left = [...leftovers(all), ...sleepers(all)];
+      return left.length === 0;
+    }, "the closed terminals' processes to go");
+  } catch (err) {
+    // Say what is still there, then clear it away so the tests that follow are judged on their own.
+    const seen = left.map((p) => `${p.pid} ppid=${p.ppid} tty=${p.tty}${p.zombie ? " zombie" : ""} ${p.args}`).join("\n  ");
+    for (const p of left) {
+      try {
+        process.kill(p.pid, "SIGKILL");
+      } catch {
+        /* gone since */
+      }
+    }
+    throw new Error(`${(err as Error).message}:\n  ${seen}`);
+  }
+};
 
 afterAll(async () => {
   if (!RUNS) return;

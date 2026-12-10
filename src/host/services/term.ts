@@ -296,6 +296,15 @@ function endProcesses(ptys: IPty[], wait: boolean): void {
   const sessions = new Set(ptys.map((p) => p.pid));
   const first = WINDOWS ? [] : sessionPids(sessions, ptys);
   for (const pid of first) signal(pid, "SIGHUP");
+  if (!WINDOWS && process.platform !== "linux") {
+    // Without /proc, a process is found by its terminal device, and that name means nothing once the device is closed
+    // below. So look once more while it still does: a shell caught in the middle of starting a program has finished by now.
+    for (const pid of sessionPids(sessions, ptys)) {
+      if (first.includes(pid)) continue;
+      signal(pid, "SIGHUP");
+      first.push(pid);
+    }
+  }
   for (const pty of ptys) {
     try {
       // Closing our end of the terminal is what tells the system the terminal is gone.
