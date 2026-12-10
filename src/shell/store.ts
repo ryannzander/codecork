@@ -130,11 +130,22 @@ export function save(key: string, value: unknown): void {
   window.setTimeout(cool, WRITE_GAP);
 }
 
+// A websocket message sent while the page unloads is often dropped, so what is still waiting goes
+// in a request the browser finishes by itself; the socket is the fallback.
 window.addEventListener("pagehide", () => {
+  const late: [string, unknown][] = [];
   for (const [key, slot] of pending) {
-    if (slot.dirty) write(key, slot.value);
+    if (slot.dirty) late.push([key, slot.value]);
     slot.dirty = false;
   }
+  if (!late.length) return;
+  let sent = false;
+  try {
+    sent = navigator.sendBeacon("/ui", JSON.stringify(late));
+  } catch {
+    sent = false;
+  }
+  if (!sent) for (const [key, value] of late) write(key, value);
 });
 
 /** A key that belongs to the open project, so each project keeps its own layout. */

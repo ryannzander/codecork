@@ -6,7 +6,7 @@
 import { h } from "../dom";
 import { toast } from "../menu";
 import { app, service } from "../rpc";
-import { state } from "../store";
+import { save, saved, state } from "../store";
 import { openDiff, openFile } from "../workspace";
 
 export interface OpenBuffer {
@@ -25,9 +25,39 @@ export interface OpenBuffer {
 /** Open code panes, by project-relative file. */
 export const buffers = new Map<string, OpenBuffer>();
 
-/** Where each file was last looked at, so reopening a tab returns to the same place. Lost on restart, which is fine. */
-export const positions = new Map<string, { anchor: number; head: number; top: number }>();
+/** A place in a file: the selection, and the start of the line showing at the top. */
+export interface Place {
+  anchor: number;
+  head: number;
+  top: number;
+  /** How far that line is scrolled past the top edge, in pixels. */
+  offset?: number;
+}
+
+const MAX_PLACES = 300;
+const isPlace = (p: unknown): p is Place => !!p && typeof p === "object" && ["anchor", "head", "top"].every((k) => Number.isInteger((p as Record<string, unknown>)[k]) && ((p as Record<string, number>)[k] ?? -1) >= 0);
+
+/** Where each file was last looked at, so a tab that is reopened (now, or after a restart) returns to the same place. */
+export const positions = new Map<string, Place>(
+  Object.entries(saved<Record<string, unknown>>("code.places", {}))
+    .filter((e): e is [string, Place] => isPlace(e[1]))
+    .slice(-MAX_PLACES),
+);
 export const positionKey = (file: string): string => `${state.project?.path ?? ""}\n${file}`;
+
+/** Notes where a file is being looked at. The most recently visited few hundred are kept. */
+export function rememberPlace(file: string, place: Place): void {
+  const key = positionKey(file);
+  const before = positions.get(key);
+  if (before && before.anchor === place.anchor && before.head === place.head && before.top === place.top && (before.offset ?? 0) === (place.offset ?? 0)) return;
+  positions.delete(key);
+  positions.set(key, place);
+  for (const old of positions.keys()) {
+    if (positions.size <= MAX_PLACES) break;
+    positions.delete(old);
+  }
+  save("code.places", Object.fromEntries(positions));
+}
 
 /** A question with a few answers. Resolves to the picked answer's id, or null when dismissed. */
 export function choose(title: string, detail: string, answers: { id: string; label: string; kind?: "primary" | "danger" }[]): Promise<string | null> {

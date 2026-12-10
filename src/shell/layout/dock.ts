@@ -312,6 +312,11 @@ export class Dock {
         // A tab that has never been looked at costs nothing until it is.
         if (!active && !this.mounted.has(pane)) continue;
         const m = this.mount(pane);
+        // Told while it can still be seen: a pane that keeps its place (an editor's scroll position) reads it now or never.
+        if (!active && m.shown) {
+          m.shown = false;
+          m.view?.hidden?.();
+        }
         place(m.wrap, rect);
         m.wrap.classList.toggle("active", active);
         m.wrap.classList.toggle("focused", active && l.focus === g.id);

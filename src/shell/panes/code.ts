@@ -9,7 +9,7 @@ import { EditorView, keymap } from "@codemirror/view";
 import type { FileContent, FilesApi, FilesChanged } from "../../host/services/files";
 import { baseName, dirName, h, iconBtn } from "../dom";
 import { flash, isDark, languageNow, loadLanguage, setup } from "../editor/setup";
-import { absolutePath, buffers, copyText, openChanges, positionKey, positions, type OpenBuffer } from "../editor/tabs";
+import { absolutePath, buffers, copyText, openChanges, positionKey, positions, rememberPlace, type OpenBuffer, type Place } from "../editor/tabs";
 import { revealInTree } from "../files";
 import { icons } from "../icons";
 import { ask, menu, toast } from "../menu";
@@ -81,6 +81,28 @@ export function create(file: string, pane: PaneHandle): PaneView {
   let pendingLine = pendingReveal.get(file);
   let pendingFlash: [number, number] | null = null;
   let snapshot: ReturnType<EditorView["scrollSnapshot"]> | null = null;
+  /** Where the file was being read the last time it was on screen. A hidden editor has no scroll position to ask for. */
+  let lastPlace: Place | null = null;
+  let placeTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The place now, if the editor is on screen; otherwise the last one seen. */
+  const place = (): Place | null => {
+    if (view && view.scrollDOM.clientHeight > 0) {
+      const sel = view.state.selection.main;
+      const at = view.scrollDOM.scrollTop;
+      const line = view.lineBlockAtHeight(at);
+      lastPlace = { anchor: sel.anchor, head: sel.head, top: line.from, offset: Math.max(0, Math.round(at - line.top)) };
+    }
+    return lastPlace;
+  };
+  const notePlace = (): void => {
+    const p = place();
+    if (p) rememberPlace(file, p);
+  };
+  /** Scrolling and moving the cursor are remembered shortly after they stop, so a window closed in a hurry still knows. */
+  const notePlaceSoon = (): void => {
+    clearTimeout(placeTimer);
+    placeTimer = setTimeout(notePlace, 250);
+  };
   pendingReveal.delete(file);
 
   const language = new Compartment();
@@ -262,7 +284,9 @@ export function create(file: string, pane: PaneHandle): PaneView {
           }
         }
         if (u.docChanged || u.selectionSet) showWhere();
+        if (u.selectionSet) notePlaceSoon();
       }),
+      EditorView.domEventHandlers({ scroll: () => void notePlaceSoon() }),
     ];
     const state0 = EditorState.create({ doc: content.text, extensions });
     savedDoc = state0.doc;
@@ -277,7 +301,17 @@ export function create(file: string, pane: PaneHandle): PaneView {
       pendingLine = undefined;
       pendingFlash = null;
     } else if (known && known.head <= state0.doc.length && known.anchor <= state0.doc.length) {
-      view.dispatch({ selection: { anchor: known.anchor, head: known.head }, effects: EditorView.scrollIntoView(Math.min(known.top, state0.doc.length), { y: "start" }) });
+      view.dispatch({ selection: { anchor: known.anchor, head: known.head }, effects: EditorView.scrollIntoView(Math.min(known.top, state0.doc.length), { y: "start", yMargin: 0 }) });
+      // The line is brought to the top edge when the editor next lays itself out; after that, put back the part of
+      // it that was scrolled out of sight, so the page sits exactly where it was left.
+      const offset = Math.min(Math.max(0, known.offset ?? 0), 400);
+      const v = view;
+      const pos = Math.min(known.top, state0.doc.length);
+      if (offset) {
+        requestAnimationFrame(() => {
+          if (view === v && v.scrollDOM.clientHeight > 0) v.scrollDOM.scrollTop = v.lineBlockAt(pos).top + offset;
+        });
+      }
     }
     showWhere();
     if (wantFocus) view.focus();
@@ -601,7 +635,11 @@ export function create(file: string, pane: PaneHandle): PaneView {
     },
     hidden() {
       wantFocus = false;
-      if (view) snapshot = view.scrollSnapshot();
+      // Called while the editor is still on screen: once it is hidden there is no scroll position left to read.
+      if (view && view.scrollDOM.clientHeight > 0) {
+        notePlace();
+        snapshot = view.scrollSnapshot();
+      }
     },
     dispose() {
       disposed = true;
@@ -609,8 +647,8 @@ export function create(file: string, pane: PaneHandle): PaneView {
       for (const off of offs) off();
       if (buffers.get(file) === buffer) buffers.delete(file);
       if (view) {
-        const sel = view.state.selection.main;
-        positions.set(positionKey(file), { anchor: sel.anchor, head: sel.head, top: view.lineBlockAtHeight(view.scrollDOM.scrollTop).from });
+        clearTimeout(placeTimer);
+        notePlace();
         // A tab closed without being asked (the project was switched, a layout was applied) must not take typed text with it.
         if (dirty && !discarded && !conflict && !gone) {
           const text = textOf(view.state.doc, eol);

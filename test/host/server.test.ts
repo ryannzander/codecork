@@ -22,7 +22,7 @@ beforeAll(async () => {
 afterAll(() => host.stop());
 
 /** A request with full control over the path and headers, which fetch would tidy up. */
-function request(pathname: string, opts: { method?: string; headers?: Record<string, string>; cookie?: string | null; port?: number } = {}): Promise<Reply> {
+function request(pathname: string, opts: { method?: string; headers?: Record<string, string>; cookie?: string | null; port?: number; body?: string } = {}): Promise<Reply> {
   return new Promise((resolve, reject) => {
     const headers: Record<string, string> = { ...opts.headers };
     if (opts.cookie !== null && !("cookie" in headers)) headers.cookie = opts.cookie ?? `codecork=${host.token}`;
@@ -32,7 +32,7 @@ function request(pathname: string, opts: { method?: string; headers?: Record<str
       res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks).toString("utf8") }));
     });
     req.on("error", reject);
-    req.end();
+    req.end(opts.body);
   });
 }
 
@@ -129,6 +129,33 @@ describe("who may talk to the server", () => {
   it("only reads: every other method is refused", async () => {
     for (const method of ["POST", "PUT", "DELETE", "PATCH", "OPTIONS"]) expect((await request("/", { method })).status, method).toBe(405);
     expect((await request("/shell/main.js", { method: "POST" })).status).toBe(405);
+  });
+
+  it("takes what a closing window still had to save, from the app's own page only", async () => {
+    const origin = `http://127.0.0.1:${host.port}`;
+    const key = "last-words-test";
+    const send = (body: string, o: { origin?: string; cookie?: string | null } = {}) =>
+      request("/ui", { method: "POST", body, cookie: o.cookie, headers: o.origin === "" ? {} : { origin: o.origin ?? origin } });
+    const stored = async (): Promise<unknown> => JSON.parse((await request("/")).body.match(/window\.__BOOT__=(.*?)<\/script>/)![1]!).ui[key];
+
+    expect((await send(JSON.stringify([[key, { a: 1 }]]))).status).toBe(204);
+    expect(await stored()).toEqual({ a: 1 });
+    // No cookie, no origin, or another page's origin: nothing changes.
+    expect((await send(JSON.stringify([[key, "x"]]), { cookie: null })).status).toBe(403);
+    expect((await send(JSON.stringify([[key, "x"]]), { origin: "" })).status).toBe(403);
+    expect((await send(JSON.stringify([[key, "x"]]), { origin: "http://evil.example" })).status).toBe(403);
+    expect((await send(JSON.stringify([[key, "x"]]), { origin: `http://127.0.0.1:${host.port + 1}` })).status).toBe(403);
+    expect(await stored()).toEqual({ a: 1 });
+    // Nonsense is refused, and too much is cut off.
+    expect((await send("not json")).status).toBe(400);
+    expect((await send(JSON.stringify({ [key]: 1 }))).status).toBe(400);
+    expect((await send(JSON.stringify(Array.from({ length: 51 }, () => [key, 1])))).status).toBe(400);
+    expect((await send(JSON.stringify([[key, "y".repeat(600_000)]])).catch(() => ({ status: 413 }))).status).toBe(413);
+    expect((await send(JSON.stringify([[7, "x"], "x", [key, null]]))).status).toBe(204);
+    expect(await stored()).toBeUndefined();
+    // Only that one address takes a POST.
+    expect((await request("/ui", { method: "PUT", body: "[]", headers: { origin } })).status).toBe(405);
+    expect((await request("/ui")).status).toBe(404);
   });
 
   it("makes up a token when it is given none, or an empty one", async () => {

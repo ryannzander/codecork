@@ -32,6 +32,8 @@ const TYPES: Record<string, string> = {
 
 /** Static files above this size are read from disk each time instead of being kept in memory. */
 const BIG = 1024 * 1024;
+/** The most a closing window may hand over in its last request. */
+const LAST_WORDS_LIMIT = 512 * 1024;
 
 export interface ServerOptions {
   /** 0 picks a free port. */
@@ -142,6 +144,10 @@ export class Server {
       res.writeHead(403).end();
       return;
     }
+    if (req.method === "POST" && url.pathname === "/ui") {
+      this.lastWords(req, res);
+      return;
+    }
     if (req.method !== "GET" && req.method !== "HEAD") {
       res.writeHead(405).end();
       return;
@@ -168,6 +174,48 @@ export class Server {
       return;
     }
     res.writeHead(404).end();
+  }
+
+  /**
+   * What a closing window still had to save. A websocket message sent while a page unloads is often
+   * dropped, so the window hands these over in a request the browser finishes on its own.
+   */
+  private lastWords(req: http.IncomingMessage, res: http.ServerResponse): void {
+    // Unlike a GET, this changes something: it must come from the app's own page.
+    if (!this.trusted(req) || !req.headers.origin || !this.sameOrigin(req)) {
+      res.writeHead(403).end();
+      return;
+    }
+    const parts: Buffer[] = [];
+    let size = 0;
+    req.on("data", (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > LAST_WORDS_LIMIT) {
+        res.writeHead(413).end();
+        req.destroy();
+        return;
+      }
+      parts.push(chunk);
+    });
+    req.on("error", () => undefined);
+    req.on("end", () => {
+      if (res.writableEnded) return;
+      let entries: unknown;
+      try {
+        entries = JSON.parse(Buffer.concat(parts).toString("utf8"));
+      } catch {
+        res.writeHead(400).end();
+        return;
+      }
+      if (!Array.isArray(entries) || entries.length > 50) {
+        res.writeHead(400).end();
+        return;
+      }
+      for (const entry of entries) {
+        if (Array.isArray(entry) && typeof entry[0] === "string") void this.app.call("app", "saveUi", [entry[0], entry[1]]).catch(() => undefined);
+      }
+      res.writeHead(204).end();
+    });
   }
 
   private page(res: http.ServerResponse): void {
