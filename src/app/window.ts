@@ -33,6 +33,8 @@ export interface WindowOptions {
   stateFile: string;
   /** Whether the shell will come up in its dark theme. */
   dark: boolean;
+  /** Do not show the window when it is ready: the app was started at login and comes up out of the way. */
+  hidden?: boolean;
   log(line: string): void;
 }
 
@@ -180,7 +182,7 @@ export function createWindow(opts: WindowOptions): AppWindow {
   const showTimer = setTimeout(() => show(), 5000);
   const show = (): void => {
     clearTimeout(showTimer);
-    if (win.isDestroyed() || win.isVisible()) return;
+    if (win.isDestroyed() || win.isVisible() || opts.hidden) return;
     if (saved.maximized) win.maximize();
     win.show();
   };

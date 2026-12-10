@@ -298,3 +298,8 @@ export function createRail(): HTMLElement {
 // A folder handed to the app from outside (dropped on its icon, named on the command line of a running app): the same question.
 on<{ path: string }>("app", "confirm-open", ({ path }) => void openProject(path));
 void app.waitingFolder().then((path) => void (path && openProject(path)), () => undefined);
+
+/** Puts a button in the row at the foot of the sidebar, just before the settings one. For parts that live in files of their own. */
+export function addRailFoot(button: HTMLElement): void {
+  el.querySelector(".rail-foot")?.lastElementChild?.before(button);
+}
