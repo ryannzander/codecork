@@ -184,8 +184,11 @@ export interface WorktreesApi {
   removal(dir: string): Promise<RemovalCheck>;
   /** Removes the worktree's folder; with `keepBranch` false its branch too. Comes back `blocked` when work would be lost and `force` was not given. */
   remove(dir: string, opts: { keepBranch: boolean; force?: boolean }): Promise<{ ok: true } | { blocked: RemovalCheck }>;
-  /** Puts back the folder of a worktree whose folder was deleted, from its branch. */
-  restore(dir: string): Promise<void>;
+  /**
+   * Puts back the folder of a worktree whose folder was deleted, from its branch. Anything that was written
+   * where the folder used to be in the meantime is moved next to it, and `moved` says where.
+   */
+  restore(dir: string): Promise<{ moved?: string }>;
   /** Drops a worktree whose folder is gone from git's list and from ours. Its branch stays. */
   forget(dir: string): Promise<void>;
 }
@@ -510,6 +513,22 @@ export function worktreesService(app: App): Service {
       .filter((c) => c.items.length > 0)
       .map((c) => ({ id: c.id, title: c.title, updatedAt: c.updatedAt, running: running(c) || undefined, waiting: waiting(c) || undefined, cloud: c.cloud ? true : undefined }));
 
+  /** The branch a repository's own folder is on, read without running git. Null when it cannot be told this way. */
+  const branchOnDisk = (root: string): string | null => {
+    try {
+      const m = /^ref: refs\/heads\/(.+)$/.exec(fs.readFileSync(path.join(root, ".git", "HEAD"), "utf8").slice(0, 400).trim());
+      return m ? m[1]! : null;
+    } catch {
+      return null;
+    }
+  };
+
+  /**
+   * True while the folder at `top` still is a working tree. A worktree deleted under a running dev server can
+   * leave a folder with a few freshly written files in it and nothing of the checkout: that counts as gone.
+   */
+  const holds = (top: string): boolean => fs.existsSync(path.join(top, ".git"));
+
   const summarize = (root: string, cur: string): WorktreesState => {
     const family = families.get(root);
     const mine = known(root);
@@ -525,17 +544,20 @@ export function worktreesService(app: App): Service {
       const facts = listed && family?.facts.get(listed.top);
       return { listed, facts: facts ?? (listed ? { branch: listed.branch, head: listed.head, changes: 0, ahead: 0 } : undefined) };
     };
-    const items: WorktreeInfo[] = [item(root, family?.top ?? root, factsAt(family?.top ?? root).facts, { main: true })];
+    // Before git has been asked (the first frame after a start), the project's branch is read straight from its
+    // HEAD file, so the heading does not start out nameless and change a moment later.
+    const early = family ? undefined : { branch: branchOnDisk(root), head: null, changes: 0, ahead: 0 };
+    const items: WorktreeInfo[] = [item(root, family?.top ?? root, factsAt(family?.top ?? root).facts ?? early, { main: true })];
     for (const k of mine) {
       const { listed, facts } = factsAt(k.link.top);
-      const missing = !fs.existsSync(k.path) || listed?.prunable === true;
+      const missing = !holds(k.link.top) || listed?.prunable === true;
       items.push(item(k.path, k.link.top, facts ?? { branch: k.link.branch ?? null, head: null, changes: 0, ahead: 0 }, { ...(k.link.base ? { base: k.link.base } : {}), ...(missing ? { missing } : {}) }));
     }
     // Ones made outside the app come last, by branch name: the order they come in follows folder paths, which mean little here.
     const others = [...(family?.listed ?? [])].sort((a, b) => (a.branch === null ? 1 : 0) - (b.branch === null ? 1 : 0) || (a.branch ?? a.top).localeCompare(b.branch ?? b.top));
     for (const w of others) {
       if (sameReal(w.top, family!.top) || mine.some((k) => sameReal(k.link.top, w.top))) continue;
-      const missing = w.prunable || !fs.existsSync(w.top);
+      const missing = w.prunable || !holds(w.top);
       items.push(item(sessionDir(family!, w.top), w.top, family!.facts.get(w.top) ?? { branch: w.branch, head: w.head, changes: 0, ahead: 0 }, missing ? { missing } : {}));
     }
     return { root, name: path.basename(root), repo: family ? family.repo && !family.problem : true, ...(family?.problem ? { problem: family.problem } : {}), items };
@@ -741,6 +763,24 @@ export function worktreesService(app: App): Service {
     await git(top, ["commit", "--quiet", "-F", "-"], { input: `${text}\n`, timeout: COMMIT_TIMEOUT });
   };
 
+  /**
+   * Drops git's record of a worktree whose folder no longer holds one. Git refuses while a folder is in the way,
+   * so one with leftovers steps aside for the moment and is put back exactly as it was: nothing in it is touched.
+   */
+  const dropRecord = async (fam: Family, top: string): Promise<void> => {
+    if (!fs.existsSync(top)) {
+      await git(fam.root, ["worktree", "remove", "--", top]);
+      return;
+    }
+    const aside = `${top}.aside-${Date.now().toString(36)}`;
+    await fsp.rename(top, aside);
+    try {
+      await git(fam.root, ["worktree", "remove", "--", top]);
+    } finally {
+      await fsp.rename(aside, top).catch(() => undefined);
+    }
+  };
+
   const removeNow = async (fam: Family, item: WorktreeInfo, opts: { keepBranch: boolean; force: boolean }): Promise<void> => {
     // Nothing may be running in a folder that is about to go: leave it, then stop its dev server, agents and terminals.
     if (current() === item.path) {
@@ -749,7 +789,8 @@ export function worktreesService(app: App): Service {
     }
     await app.endSession(item.path);
     const listed = fam.listed.find((w) => sameReal(w.top, item.top));
-    if (listed) {
+    if (listed && !holds(listed.top)) await dropRecord(fam, listed.top);
+    else if (listed) {
       // Git will not remove a working tree with submodules unless forced, however clean it is; ours was checked above.
       const submodules = fs.existsSync(path.join(item.top, ".gitmodules"));
       await git(fam.root, ["worktree", "remove", ...(opts.force || submodules ? ["--force"] : []), "--", listed.top], { timeout: ADD_TIMEOUT });
@@ -766,7 +807,7 @@ export function worktreesService(app: App): Service {
   };
 
   const removalOf = async (fam: Family, item: WorktreeInfo): Promise<RemovalCheck> => {
-    const missing = !!item.missing || !fs.existsSync(item.top);
+    const missing = !!item.missing || !holds(item.top);
     let files: string[] = [];
     if (!missing) {
       const out = await quiet(item.top, ["status", "--porcelain=v2", "-z", "--untracked-files=normal", "--ignore-submodules=none"]);
@@ -790,10 +831,13 @@ export function worktreesService(app: App): Service {
       await refresh(rootOf(cur));
       const now = current();
       // A worktree whose folder was deleted while it was in front has nothing left to show: back to the project.
-      if (now && linkOf(now) && !fs.existsSync(now)) {
+      if (now && linkOf(now) && !holds(linkOf(now)!.top)) {
         const link = linkOf(now)!;
         app.push("worktrees", "gone", { branch: link.branch ?? path.basename(now) });
         await app.openProject(link.parent, true);
+        // Its dev server and agents have nothing to work on, and would only write new files where the folder was.
+        await app.endSession(now);
+        await refresh(link.parent);
       }
       return state() ?? null;
     },
@@ -916,11 +960,19 @@ export function worktreesService(app: App): Service {
         app.store.touch(dir);
         app.store.patch(dir, { worktree: { parent: fam.root, top, branch, ...(baseName ? { base: baseName } : {}), made: true, createdAt: Date.now() } });
         app.log(`worktree for ${branch} at ${top}`);
+        // The chat for the first message is there before the folder comes to the front, so a window's first look
+        // at the worktree already shows it (and does not make an empty chat of its own beside it).
+        let first: string | undefined;
+        if (message.trim() || images.length) {
+          const store = app.store.chatsFor(dir);
+          first = store.blank().id;
+          store.open(first);
+        }
         const opened = await app.openProject(dir, true);
         if (!("ok" in opened)) throw new Error("error" in opened ? opened.error : "Could not open the new worktree");
         let chat: string | undefined;
-        if ((message.trim() || images.length) && current() === dir) {
-          const sent = (await app.call("app", "send", [{ text: message, images, plan: req.plan === true }])) as { chat?: string; error?: string };
+        if (first && current() === dir) {
+          const sent = (await app.call("app", "send", [{ text: message, images, plan: req.plan === true, chat: first }])) as { chat?: string; error?: string };
           if (sent.chat) chat = sent.chat;
           else warnings.push(sent.error ?? "The message could not be sent");
         }
@@ -987,6 +1039,9 @@ export function worktreesService(app: App): Service {
     resolve(dir, opts = {}) {
       return change(async () => {
         const { fam, item } = await worktree(dir);
+        // Resolving brings the folder to the front, and a folder made outside the app is only ever opened by the
+        // person saying yes to it. This must not become a way round that question.
+        if (!item.known) throw new Error("Open this worktree first, then merge.");
         const p = await preview(fam, item, opts?.into);
         if (busyAt(item.path)) throw new Error("A chat is still working in this worktree. Wait for it to finish, or stop it.");
         if (await merging(item.top)) throw new Error("This worktree is already in the middle of a merge. Finish it or abort it in Changes.");
@@ -1049,13 +1104,23 @@ export function worktreesService(app: App): Service {
     restore(dir) {
       return change(async () => {
         const { fam, item } = await worktree(dir);
-        if (fs.existsSync(item.top)) throw new Error("That folder is still there");
+        if (holds(item.top)) throw new Error("That folder is still there");
         if (!item.branch || !(await exists(fam.root, `refs/heads/${item.branch}`))) throw new Error("Its branch is gone too, so there is nothing to restore it from");
+        // Nothing may be writing there while the folder is put back.
+        await app.endSession(item.path);
+        let moved: string | undefined;
+        if (fs.existsSync(item.top) && fs.readdirSync(item.top).length > 0) {
+          // Not ours to delete: whatever was written there since goes next door.
+          moved = `${item.top}.leftover`;
+          for (let n = 2; fs.existsSync(moved); n++) moved = `${item.top}.leftover-${n}`;
+          await fsp.rename(item.top, moved);
+        } else await fsp.rmdir(item.top).catch(() => undefined);
         const listed = fam.listed.find((w) => sameReal(w.top, item.top));
         if (listed) await git(fam.root, ["worktree", "remove", "--", listed.top]);
         await fsp.mkdir(path.dirname(item.top), { recursive: true });
         await git(fam.root, ["worktree", "add", "--", item.top, item.branch], { timeout: ADD_TIMEOUT });
         await refresh(fam.root);
+        return moved ? { moved } : {};
       });
     },
 
@@ -1063,10 +1128,10 @@ export function worktreesService(app: App): Service {
       return change(async () => {
         const { fam, item } = await worktree(dir);
         // Only ever for a folder that is really gone: this must not become a way to lose work.
-        if (fs.existsSync(item.top)) throw new Error("That folder is still there. Remove the worktree instead.");
-        const listed = fam.listed.find((w) => sameReal(w.top, item.top));
-        if (listed) await git(fam.root, ["worktree", "remove", "--", listed.top]);
+        if (holds(item.top)) throw new Error("That folder is still there. Remove the worktree instead.");
         await app.endSession(item.path);
+        const listed = fam.listed.find((w) => sameReal(w.top, item.top));
+        if (listed) await dropRecord(fam, listed.top);
         app.store.forget(item.path);
         unseen.delete(item.path);
         await refresh(fam.root);

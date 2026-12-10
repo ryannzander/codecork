@@ -2,6 +2,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
+import { DevServer } from "../../src/core/devServer";
 import { branchSlug, envCandidates, parseWorktreeList, suggestBranch, validBranch } from "../../src/host/services/worktrees";
 import { fc } from "../fixtures/prop";
 import { tmp } from "../fixtures/harness";
@@ -158,5 +159,24 @@ describe("settings files a new worktree would lack", () => {
     // Three levels down and no further: apps/web/src is one too deep.
     expect(await envCandidates(root)).toEqual([".env", ".env.local", ".env.production.local", "apps/web/.env"]);
     expect(await envCandidates(path.join(root, "missing"))).toEqual([]);
+  });
+});
+
+describe("a dev server whose folder goes away", () => {
+  it("reports a failed start instead of taking the app down", async () => {
+    // What happens when a worktree is deleted in a terminal just as its preview starts.
+    const root = tmp();
+    fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ scripts: { dev: "node -e 0" } }));
+    fs.mkdirSync(path.join(root, "node_modules"));
+    const lines: string[] = [];
+    const dev = new DevServer({ root, log: (l) => lines.push(l), bootTimeout: 5000 });
+    // The start has looked at the folder and is waiting for a port: now the folder goes.
+    const started = dev.start();
+    fs.rmSync(root, { recursive: true, force: true });
+    await started;
+    expect(dev.state).toBe("failed");
+    expect(dev.detail).toBe("The dev server could not be started. Its folder may be gone.");
+    expect(lines.join("\n")).toContain("dev: could not start");
+    await dev.stop();
   });
 });

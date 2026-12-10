@@ -1,0 +1,60 @@
+/* ---- worktrees: the groups in the sidebar, and their dialogs ---------------- */
+
+/* With one folder the wrapper is not there at all as far as layout goes: the chat list sits where it always did. */
+.chat-groups { display: contents; }
+.chat-groups.grouped { display: flex; flex-direction: column; gap: 6px; flex: 1 1 auto; min-height: 60px; overflow-y: auto; }
+.chat-groups.grouped .list { flex: none; min-height: 0; overflow: visible; }
+.wt { display: flex; flex-direction: column; gap: 1px; flex: none; min-width: 0; }
+.wt-row { width: 100%; font-weight: 500; color: var(--text-2); }
+.wt.current > .wt-row { color: var(--text); }
+.wt.current > .wt-row .ic { color: var(--accent); }
+.wt.missing > .wt-row { color: var(--text-3); font-weight: 400; }
+.wt.missing > .wt-row .ic { color: var(--amber); }
+.wt-row .name { font-family: var(--mono); font-size: 12px; }
+.wt-note { color: var(--text-4); font-size: 11px; flex: none; }
+.wt-count { flex: none; min-width: 16px; padding: 0 5px; border-radius: 8px; background: var(--surface-3); color: var(--text-2); font-weight: 500; font-size: 10.5px; line-height: 16px; text-align: center; }
+.wt-row:hover .wt-count { display: none; }
+.row .dot.done { background: var(--green); animation: none; }
+/* Chats hang under their folder. */
+.wt-body .row { padding-left: 32px; }
+.wt-body .row.more { color: var(--text-3); font-size: 12px; height: 24px; }
+.wt-body .empty { padding-left: 32px; }
+/* The row's own "More" is reachable without a mouse: it shows while the row has the keyboard. */
+.wt-row:focus-visible .act { display: grid; }
+.wt-row:focus-visible .wt-count, .wt-row:focus-visible .dot { display: none; }
+
+.wt-dialog textarea { min-height: 68px; max-height: 30vh; padding: 8px 10px; border-radius: 8px; background: var(--surface); border: 1px solid var(--border-2); outline: none; resize: vertical; line-height: 1.45; }
+.wt-dialog textarea:focus { border-color: color-mix(in srgb, var(--accent) 60%, var(--border-2)); }
+.wt-dialog textarea::placeholder { color: var(--text-3); }
+.wt-dialog :disabled { opacity: .55; }
+.wt-field { display: flex; align-items: center; gap: 10px; }
+.wt-field > span { width: 76px; flex: none; color: var(--text-2); }
+.wt-field > input, .wt-field > select { flex: 1; }
+.wt-field > input { font-family: var(--mono); font-size: 12.5px; }
+.wt-hint { color: var(--text-3); font-size: 12px; margin: -6px 0 0 86px; min-height: 16px; overflow-wrap: anywhere; }
+.wt-hint:empty { display: none; }
+.wt-hint.bad { color: var(--red); }
+.wt-env { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px 10px; margin: 0; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.wt-env legend { padding: 0 4px; color: var(--text-2); font-size: 12px; }
+.wt-env .wt-hint { margin: 0; }
+.wt-check { display: flex; align-items: center; gap: 8px; color: var(--text-2); min-width: 0; }
+.wt-check input { flex: none; accent-color: var(--accent); }
+.wt-check code { font-size: 12px; overflow-wrap: anywhere; }
+
+.wt-merge-body { display: flex; flex-direction: column; gap: 10px; min-height: 0; overflow-y: auto; }
+.wt-sum { color: var(--text-2); font-size: 12.5px; }
+.wt-list { border: 1px solid var(--border); border-radius: 8px; padding: 4px; max-height: 190px; overflow-y: auto; display: flex; flex-direction: column; flex: none; }
+.wt-line { display: flex; align-items: center; gap: 8px; min-height: 24px; padding: 0 6px; color: var(--text-2); font-size: 12.5px; min-width: 0; }
+.wt-line .ic { color: var(--text-3); flex: none; }
+.wt-line .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wt-line code { color: var(--text-3); font-size: 11px; flex: none; }
+.wt-dialog .dim { color: var(--text-3); font-size: 12px; }
+.wt-stat { font: 11px var(--mono); flex: none; }
+.wt-stat .add { color: var(--green); }
+.wt-stat .del { color: var(--red); }
+.wt-note-box { display: flex; flex-direction: column; gap: 8px; padding: 9px 11px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text-2); font-size: 12.5px; line-height: 1.45; }
+.wt-note-box.warn { border-color: color-mix(in srgb, var(--amber) 40%, var(--border)); }
+.wt-note-box.bad { border-color: color-mix(in srgb, var(--red) 45%, var(--border)); }
+.wt-note-box ul { margin: 0; padding-left: 18px; }
+.wt-files { display: flex; flex-direction: column; gap: 2px; }
+.wt-files code { font-size: 12px; color: var(--text); overflow-wrap: anywhere; }

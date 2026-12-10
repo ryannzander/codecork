@@ -92,6 +92,18 @@ Everything is a tab: chats, the preview, files, diffs, terminals. Drag a tab ont
 
 The shortcuts keep working while the preview or a terminal has the keyboard. The full list is in Settings.
 
+## Worktrees
+
+Several agents can work on the same repository at once without touching each other's files. **New chat in a worktree** (the branch button beside "Chats", or Mod+Alt+N) makes a git worktree on a new branch and a chat that works there. The branch name is suggested from your first message; it starts from the branch you are on unless you pick another.
+
+- **The whole workspace follows the chat.** The sidebar lists each worktree under its project with its branch, whether its agent is working, needs you or has finished, and how many files it changed. Click one and the files, editor, terminal, changes and preview are that worktree's, with its own dev server on its own port. The others keep running.
+- **Finishing.** From a worktree's menu: *Merge into its base branch* (shows the commits and files first; conflicts are named before anything changes and are resolved in the worktree, by its agent if you ask, never in your project's folder), *Create pull request* (pushes the branch and opens the compare page), *Keep branch, remove worktree*, or *Discard*. Removing lists uncommitted files and commits that exist nowhere else, and waits for a yes.
+- **Where they live.** Outside the repository, in `worktrees/<project>/<branch>` under the app's data folder, or under the folder you set in Settings. Inside the repository every worktree would show up as untracked files, be watched by the dev server and be searched by the agent; a sibling folder would litter wherever you keep projects. The path follows from the branch name, so removing a worktree and making one for the same branch later finds its chats again.
+- **Dependencies and settings files.** A new worktree has no `node_modules`; the project's install runs there the first time its dev server starts. Files git does not track (`.env` and the like) are not in it either: the dialog lists them and copies only the ones you tick.
+- **Made elsewhere, or gone.** Worktrees made in a terminal are listed too and are asked about before they are opened, like any folder CodeCork did not make. One whose folder was deleted is marked; put it back from its branch or drop it from the list. Nothing is pruned behind your back.
+
+A folder that is not a git repository gets an explanation and an offer to set git up. One folder is in front at a time: chats from two worktrees cannot sit side by side in one window. The two worktrees you looked at last keep their dev server and terminals running while idle; older idle ones are stopped and start again when you return.
+
 ## How it is put together
 
 ```

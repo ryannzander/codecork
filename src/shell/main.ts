@@ -21,6 +21,7 @@ import { openSettings } from "./settings";
 import { changed, getChat, state } from "./store";
 import { createTitlebar } from "./titlebar";
 import { dock, loadLayout, registerWindowCommands } from "./workspace";
+import { registerWorktrees } from "./worktrees";
 
 const t0 = performance.now();
 
@@ -127,6 +128,7 @@ function pendingAsk(): { chat: string; ask: string } | null {
 registerFilesView();
 registerChangesView();
 registerCloud();
+registerWorktrees();
 
 // ---- the page ---------------------------------------------------------------------
 

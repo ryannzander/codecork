@@ -123,6 +123,14 @@ export class DevServer extends EventEmitter<Events> {
     this.tail = "";
     const child = this.spawn(pm === "npm" ? "npm run dev" : `${pm} dev`, env);
     this.child = child;
+    // A folder that was deleted while this was starting cannot be started in: that is a failed start, not a crash of the app.
+    child.once("error", (err) => {
+      exited = 1;
+      if (this.child !== child) return;
+      this.child = undefined;
+      log(`dev: could not start: ${err.message}`);
+      this.set("failed", "The dev server could not be started. Its folder may be gone.");
+    });
     child.once("exit", (code) => {
       exited = code;
       if (this.child !== child) return;

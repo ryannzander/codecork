@@ -108,8 +108,24 @@ const idleAt = (r: Rig, dir: string, id: string): Promise<unknown> =>
     const last = lastAgent(chatAt(r, dir, id));
     return !!last && last.state !== "running" && !r.host.app.sessionAt(dir)?.tasks.chatBusy(id);
   }, `chat ${id} in ${dir} to go idle`);
+/** A step that holds an agent in the middle of its turn until the test lets it go: it asks to run a command and waits for the answer. */
+const gate = { bash: "echo gate" };
+/** Lets a held agent carry on, whichever folder it is in (in front or not), the way an "Allow" would. */
+async function release(r: Rig, dir: string, id: string): Promise<void> {
+  const pending = await waitFor(() => {
+    const block = lastAgent(chatAt(r, dir, id))?.blocks.find((b) => b.type === "ask" && b.state === "pending");
+    return block?.type === "ask" ? block : undefined;
+  }, `the agent in ${dir} to reach the gate`);
+  r.host.app.sessionAt(dir)!.tasks.answer(id, pending.id, true);
+}
 const branches = (root: string): string[] => g(root, "for-each-ref", "--format=%(refname:short)", "refs/heads").split("\n").filter(Boolean).sort();
 const listed = (root: string): string[] => g(root, "worktree", "list", "--porcelain").split("\n").filter((l) => l.startsWith("worktree ")).map((l) => l.slice(9));
+
+const commitIn = (dir: string, file: string, text: string, message: string): void => {
+  write(dir, file, text);
+  g(dir, "add", "-A");
+  g(dir, "commit", "-q", "-m", message);
+};
 
 describe("a new chat in a worktree", () => {
   it("makes a branch and a folder outside the repository, opens it without asking, and runs the chat there", async () => {
@@ -427,41 +443,45 @@ describe("the workspace follows the chat", () => {
 describe("several chats at once", () => {
   it("each agent works in its own folder, and the sidebar says how each is doing", async () => {
     const r = await rig();
-    const slow = (text: string): string => script([{ say: "starting" }, { tool: "edit", args: { path: "a.txt", old_text: "two", new_text: text } }, { sleep: 400 }, { say: "finished" }]);
-    const a = await r.create("alpha", { message: slow("ALPHA") });
-    const b = await r.create("beta", { message: slow("BETA") });
+    const edit = (text: string): unknown => ({ tool: "edit", args: { path: "a.txt", old_text: "two", new_text: text } });
+    // One that never finishes, one held at a question in the background, one held at a question in front.
+    const a = await r.create("alpha", { message: script([{ say: "starting" }, edit("ALPHA"), { hang: true }]) });
+    const b = await r.create("beta", { message: script([edit("BETA"), gate, { say: "finished" }]) });
     const c = await r.create("gamma", { message: script([{ bash: "npm test", id: "g1" }, { say: "{log}" }]) });
     await r.host.ask(c.chat!);
+    await waitFor(() => lastAgent(chatAt(r, b.path, b.chat!))?.blocks.some((x) => x.type === "ask" && x.state === "pending"), "beta to reach its question");
+    await waitFor(() => read(a.path, "a.txt").includes("ALPHA"), "alpha's edit");
 
     // All three at once, none stopped by the others starting.
     const states = (): (string | undefined)[] => r.list().items.map((i) => i.state);
-    expect(states()).toEqual([undefined, "running", "running", "waiting"]);
+    expect(states()).toEqual([undefined, "running", "waiting", "waiting"]);
     expect(r.host.state().projects).toEqual([{ name: path.basename(r.root), path: r.root, current: true, running: true }]);
-    expect(r.list().items.map((i) => i.chats.map((x) => [x.running, x.waiting]))).toEqual([[], [[true, undefined]], [[true, undefined]], [[true, true]]]);
+    expect(r.list().items.map((i) => i.chats.map((x) => [x.running, x.waiting]))).toEqual([[], [[true, undefined]], [[true, true]], [[true, true]]]);
 
-    await idleAt(r, a.path, a.chat!);
+    // Beta is answered and finishes while something else is in front.
+    await release(r, b.path, b.chat!);
     await idleAt(r, b.path, b.chat!);
-    // Finished while something else was in front.
-    expect(states()).toEqual([undefined, "done", "done", "waiting"]);
+    await waitFor(() => r.item("beta").state === "done", "beta to be marked as finished");
+    expect(states()).toEqual([undefined, "running", "done", "waiting"]);
     expect(read(a.path, "a.txt")).toBe("one\nALPHA\nthree\n");
     expect(read(b.path, "a.txt")).toBe("one\nBETA\nthree\n");
     expect(read(c.path, "a.txt")).toBe("one\ntwo\nthree\n");
     expect(read(r.root, "a.txt")).toBe("one\ntwo\nthree\n");
-    const cwds = log.users().filter((u) => u.text?.includes("ALPHA") || u.text?.includes("BETA")).map((u) => log.starts().find((s) => s.pid === u.pid)?.cwd);
+    const cwds = log.users().filter((u) => u.text?.includes("ALPHA") || u.text?.includes("BETA")).map((u) => log.starts().find((x) => x.pid === u.pid)?.cwd);
     expect(cwds.sort()).toEqual([a.path, b.path].sort());
 
     await waitFor(() => r.item("alpha").changes === 1 && r.item("beta").changes === 1, "the change counts");
     expect(r.list().items.map((i) => i.changes)).toEqual([0, 1, 1, 0]);
 
-    // Looking at one clears its "done"; the one still waiting goes on waiting.
-    await r.host.open(a.path);
-    expect(states()).toEqual([undefined, undefined, "done", "waiting"]);
+    // Looking at one clears its "done"; the others go on as they were.
+    await r.host.open(b.path);
+    expect(states()).toEqual([undefined, "running", undefined, "waiting"]);
     expect(r.host.app.sessionAt(c.path)?.tasks.chatBusy(c.chat!)).toBe(true);
     await r.host.open(c.path);
     const ask = await r.host.ask(c.chat!);
     await r.host.call("answer", c.chat!, ask.id, true);
     await r.host.idle(c.chat!);
-    expect(states()).toEqual([undefined, undefined, "done", undefined]);
+    expect(states()).toEqual([undefined, "running", undefined, undefined]);
   });
 
   it("two chats can share one worktree", async () => {
@@ -542,12 +562,6 @@ describe("after a restart", () => {
 });
 
 describe("merging", () => {
-  const commitIn = (dir: string, file: string, text: string, message: string): void => {
-    write(dir, file, text);
-    g(dir, "add", "-A");
-    g(dir, "commit", "-q", "-m", message);
-  };
-
   it("shows what would merge, then fast-forwards the base branch where it is checked out", async () => {
     const r = await rig();
     const made = await r.create("feature");
@@ -717,13 +731,15 @@ describe("merging", () => {
 
   it("waits for a chat that is working on either side", async () => {
     const r = await rig();
-    const made = await r.create("busy", { message: script([{ say: "working" }, { sleep: 600 }, { say: "done" }]) });
+    const made = await r.create("busy", { message: script([{ say: "working" }, gate, { say: "done" }]) });
     commitIn(made.path, "x.txt", "x\n", "X");
     await expect(r.wt("merge", made.path)).rejects.toThrow("A chat is still working in this worktree");
+    await release(r, made.path, made.chat!);
     await r.host.idle(made.chat!);
     await r.host.open(r.root);
-    const main = await r.host.send([{ say: "main working" }, { sleep: 600 }, { say: "done" }]);
+    const main = await r.host.send([{ say: "main working" }, gate, { say: "done" }]);
     await expect(r.wt("merge", made.path)).rejects.toThrow("A chat is working on main right now");
+    await release(r, r.root, main);
     await r.host.idle(main);
     expect(await r.wt<MergeResult>("merge", made.path)).toMatchObject({ merged: true });
   });
@@ -846,8 +862,9 @@ describe("removing a worktree", () => {
 
   it("stops what is running there first, and refuses while a chat is working", async () => {
     const r = await rig({ files: { "package.json": JSON.stringify({ scripts: { dev: "next dev" }, dependencies: { next: "15" } }) } });
-    const made = await r.create("running", { message: script([{ say: "busy" }, { sleep: 500 }, { say: "done" }]) });
+    const made = await r.create("running", { message: script([{ say: "busy" }, gate, { say: "done" }]) });
     await expect(r.wt("remove", made.path, { keepBranch: false, force: true })).rejects.toThrow("A chat is still working in this worktree. Stop it first.");
+    await release(r, made.path, made.chat!);
     await r.host.idle(made.chat!);
     await waitFor(() => r.host.state().preview.state === "ready", "the worktree's preview");
     const pid = Number(read(made.path, ".dev-pid"));
@@ -890,6 +907,9 @@ describe("worktrees made or lost outside the app", () => {
       [detached, null, false, 0, false],
     ]);
     expect(r.list().items[2]!.head).toBe(g(r.root, "rev-parse", "--short=7", "HEAD").trim());
+    // Nothing brings a folder the app did not make to the front without it having been opened by hand.
+    await expect(r.wt("resolve", outside, { agent: true })).rejects.toThrow("Open this worktree first, then merge.");
+    expect(r.host.state().project?.path).toBe(r.root);
     // Opened (after the usual question, which this host does not ask), it is filed under the project.
     await r.host.open(outside);
     await waitFor(() => r.host.state().project?.worktree?.parent === r.root, "the link");
@@ -946,6 +966,49 @@ describe("worktrees made or lost outside the app", () => {
     const again = await r.create("vanishing", { useExisting: true });
     expect(again.path).toBe(made.path);
     expect(r.list().items.map((i) => [i.branch, i.missing])).toEqual([["main", undefined], ["vanishing", undefined]]);
+  });
+
+  it("a folder with only leftovers in it (a dev server was still writing) counts as gone, and the leftovers are never deleted", async () => {
+    const r = await rig();
+    const a = await r.create("left-a");
+    const b = await r.create("left-b");
+    commitIn(a.path, "kept.txt", "k\n", "Keep");
+    // What a dev server that outlived its folder leaves behind: new files, and nothing of the checkout.
+    for (const dir of [a.path, b.path]) {
+      fs.rmSync(dir, { recursive: true, force: true });
+      write(dir, ".next/cache/junk.bin", "written after the folder was deleted\n");
+    }
+    await r.wt("refresh");
+    // The one in front had nothing left to show.
+    expect(r.host.state().project?.path).toBe(r.root);
+    expect(r.host.pushes("worktrees", "gone")).toEqual([{ branch: "left-b" }]);
+    expect(r.list().items.map((i) => [i.branch, i.missing])).toEqual([["main", undefined], ["left-a", true], ["left-b", true]]);
+    expect(r.host.app.sessionAt(b.path)).toBeUndefined();
+
+    // Putting it back moves what was written there aside, and says where.
+    const restored = await r.wt<{ moved?: string }>("restore", a.path);
+    expect(restored).toEqual({ moved: `${a.path}.leftover` });
+    expect(read(`${a.path}.leftover`, ".next/cache/junk.bin")).toBe("written after the folder was deleted\n");
+    expect(read(a.path, "kept.txt")).toBe("k\n");
+    expect(has(a.path, ".next")).toBe(false);
+    expect(r.item("left-a").missing).toBeUndefined();
+
+    // Dropping the other from the list leaves its leftovers exactly where they are.
+    await r.wt("forget", b.path);
+    expect(r.list().items.map((i) => i.branch)).toEqual(["main", "left-a"]);
+    expect(read(b.path, ".next/cache/junk.bin")).toBe("written after the folder was deleted\n");
+    expect(fs.readdirSync(path.dirname(b.path)).sort()).toEqual(["left-a", "left-a.leftover", "left-b"]);
+    expect(listed(r.root)).toHaveLength(2);
+    expect(branches(r.root)).toEqual(["left-a", "left-b", "main"]);
+
+    // And discarding one in that state does not need git's help to remove a folder that is not a checkout.
+    fs.rmSync(a.path, { recursive: true, force: true });
+    write(a.path, "stray.txt", "stray\n");
+    await r.wt("refresh");
+    expect(await r.wt("remove", a.path, { keepBranch: true })).toEqual({ ok: true });
+    expect(read(a.path, "stray.txt")).toBe("stray\n");
+    expect(r.list().items.map((i) => i.branch)).toEqual(["main"]);
+    expect(listed(r.root)).toHaveLength(1);
   });
 
   it("a locked worktree whose drive is away is not dropped by restoring another", async () => {
