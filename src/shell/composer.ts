@@ -86,6 +86,7 @@ export function createComposer(opts: ComposerOptions): Composer {
   const fileInput = h("input", { type: "file", accept: "image/*", multiple: true, hidden: true });
   const modelChip = h("button", { class: "chip", type: "button", title: "Model and effort", onclick: () => modelMenu() });
   const permChip = h("button", { class: "chip", type: "button", title: "What the agent may do without asking", onclick: () => permissionMenu() });
+  const cloudBtn = iconBtn(icons.cloud, `Run in the cloud instead  ${mod()}Alt+Enter`, () => toCloud(), "to-cloud");
   const ring = h("button", { class: "ring", type: "button", title: "Context window", hidden: true, onclick: () => usagePopover() });
   const micBtn = iconBtn(icons.mic, micTitle(), () => void dictate(), "mic");
   const sendBtn = h("button", { class: "send", type: "button", onclick: () => (opts.busy() && !input.value.trim() && images.length === 0 ? opts.stop() : send()) });
@@ -95,6 +96,7 @@ export function createComposer(opts: ComposerOptions): Composer {
     iconBtn(icons.plus, "Attach an image", () => fileInput.click()),
     opts.lead ?? null,
     permChip,
+    cloudBtn,
     h("span", { class: "grow" }),
     ring,
     modelChip,
@@ -139,11 +141,7 @@ export function createComposer(opts: ComposerOptions): Composer {
     if (e.key === "Enter" && e.altKey && (e.metaKey || e.ctrlKey) && !e.shiftKey) {
       // Hand the message to Claude Code in the cloud instead of running it here.
       e.preventDefault();
-      const text = input.value.trim();
-      if (!text || !state.project) return;
-      input.value = "";
-      input.dispatchEvent(new Event("input"));
-      void import("./cloud").then((m) => m.startCloudSession(text));
+      toCloud();
     } else if (e.key === "Enter" && !e.shiftKey && !e.altKey) {
       e.preventDefault();
       send();
@@ -541,6 +539,19 @@ export function createComposer(opts: ComposerOptions): Composer {
     el.querySelector<HTMLElement>(".item.on")?.focus({ preventScroll: true });
   }
 
+  /** Offers what is typed to a cloud session instead of this chat. The box is only cleared once the task was taken. */
+  function toCloud(): void {
+    if (!state.project) return;
+    const text = input.value.trim();
+    void import("./cloud").then((m) =>
+      m.startCloudSession(text, () => {
+        if (input.value.trim() !== text) return;
+        input.value = "";
+        input.dispatchEvent(new Event("input"));
+      }),
+    );
+  }
+
   function permissionMenu(): void {
     const cfg = opts.config();
     const icon: Record<Permission, string> = { ask: icons.shield, auto: icons.bolt, full: icons.warn, plan: icons.list };
@@ -635,6 +646,7 @@ export function createComposer(opts: ComposerOptions): Composer {
     const icon: Record<Permission, string> = { ask: icons.shield, auto: icons.bolt, full: icons.warn, plan: icons.list };
     permChip.innerHTML = `${icon[cfg.permission]}<span>${esc(PERMISSION_LABEL[cfg.permission])}</span>`;
     permChip.className = `chip perm perm-${cfg.permission}`;
+    cloudBtn.hidden = !state.project;
     input.placeholder = opts.placeholder();
     renderRing();
     renderSend();

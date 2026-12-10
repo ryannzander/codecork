@@ -218,6 +218,8 @@ const settled = (r: Rig, id: string, phase: string): Promise<CloudSession> => wa
   return s?.phase === phase ? s : undefined;
 }, `the session to be ${phase}`);
 const notes = (r: Rig, id: string): string[] => r.pushes.filter((p) => p.service === "cloud" && p.name === "notify" && p.data.id === id).map((p) => String(p.data.kind));
+/** Waits until the session's news has been told `count` times: that comes a moment after the state itself, once a burst of messages has settled. */
+const announced = (r: Rig, id: string, count: number): Promise<boolean> => waitFor(() => notes(r, id).length >= count, `notification ${count}`);
 /** The CLI processes that are streaming a session right now. */
 const streaming = (r: Rig): number[] => {
   const ended = new Set(r.log().filter((l) => l.event === "attach-end").map((l) => l.pid));
@@ -379,7 +381,9 @@ describe.skipIf(WINDOWS)("a session as a chat", () => {
     expect(chatOf(r, s.id).items[0]).toMatchObject({ kind: "user", text: "Add a login page FAKE:pr" });
     expect(chatOf(r, s.id).cloud).toEqual({ url: s.url });
 
-    const done = await settled(r, s.id, "done");
+    await settled(r, s.id, "done");
+    await announced(r, s.id, 1);
+    const done = await mine(r, s.id);
     const chat = chatOf(r, s.id);
     expect(chat.items.map((i) => i.kind)).toEqual(["user", "agent"]);
     const turn = turns(chat)[0]!;
@@ -527,6 +531,7 @@ describe.skipIf(WINDOWS)("a session as a chat", () => {
     expect(turns(chat)[0]!.blocks.map((x) => (x.type === "text" ? x.text : x.type === "tool" ? `${x.label}=${x.output}` : x.type))).toEqual(["one", "sleep 1=slept", "two"]);
     // It was working when the app went away, so its finishing is news now.
     await settled(b, id, "done");
+    await announced(b, id, 1);
     expect(notes(b, id)).toEqual(["done"]);
   });
 });
@@ -537,6 +542,7 @@ describe.skipIf(WINDOWS)("steering a session", () => {
     const s = ok(await r.api.start({ prompt: "Warm up FAKE:idle" }));
     const { chat } = fine(await r.api.watch(s.id));
     await settled(r, s.id, "done");
+    await announced(r, s.id, 1);
     expect(await r.remote.send(chat, "Also add tests", [])).toEqual({ chat });
     // Shown at once, with the agent "thinking" under it.
     expect(chatOf(r, s.id).items.at(-2)).toMatchObject({ kind: "user", text: "Also add tests" });
@@ -548,7 +554,7 @@ describe.skipIf(WINDOWS)("steering a session", () => {
     expect(r.log().some((l) => l.event === "attach-in" && (l.message as { type?: string }).type === "user")).toBe(true);
     // No one-shot send was needed.
     expect(r.count("follow-up")).toBe(0);
-    await waitFor(() => notes(r, s.id).length === 2, "the second turn's end to be announced");
+    await announced(r, s.id, 2);
     expect(notes(r, s.id)).toEqual(["done", "done"]);
   });
 
@@ -568,16 +574,18 @@ describe.skipIf(WINDOWS)("steering a session", () => {
       const r = make();
       const s = ok(await r.api.start({ prompt: "Clean up FAKE:permission" }));
       const { chat } = fine(await r.api.watch(s.id));
+      const card = await waitFor(() => turns(chatOf(r, s.id))[0]?.blocks.find((b) => b.type === "ask"), "the question's card");
       const waiting = await settled(r, s.id, "waiting");
       expect(waiting.question).toBeUndefined();
-      const card = turns(chatOf(r, s.id))[0]!.blocks.find((b) => b.type === "ask");
       expect(card).toMatchObject({ type: "ask", title: "Run a command", detail: "rm -rf build", state: "pending" });
+      await announced(r, s.id, 1);
       expect(notes(r, s.id)).toEqual(["waiting"]);
 
       r.remote.answer(chat, (card as { id: string }).id, allow);
       await settled(r, s.id, "done");
       expect(turns(chatOf(r, s.id))[0]!.blocks.find((b) => b.type === "ask")).toMatchObject({ state: allow ? "allowed" : "denied" });
       expect(said(chatOf(r, s.id), allow ? "Cleaned up (allowed)." : "Cleaned up (denied).")).toBe(true);
+      await announced(r, s.id, 2);
       expect(notes(r, s.id)).toEqual(["waiting", "done"]);
       // Answering twice, or answering something that is not a question of this chat, does nothing.
       r.remote.answer(chat, (card as { id: string }).id, true);
@@ -591,7 +599,12 @@ describe.skipIf(WINDOWS)("steering a session", () => {
     const r = make();
     const s = ok(await r.api.start({ prompt: "Build it FAKE:question" }));
     const { chat } = fine(await r.api.watch(s.id));
-    const waiting = await settled(r, s.id, "waiting");
+    const asked = (id: string): Promise<CloudSession> => waitFor(async () => {
+      const x = await mine(r, id);
+      return x.question ? x : undefined;
+    }, "the question");
+    const waiting = await asked(s.id);
+    expect(waiting.phase).toBe("waiting");
     expect(waiting.question).toEqual({ text: "Which database should I use?", options: ["Postgres", "SQLite"] });
     expect(said(chatOf(r, s.id), "**Which database should I use?**\n1. Postgres\n2. SQLite")).toBe(true);
     expect(fine(await r.api.reply(s.id, "2"))).toEqual({ ok: true });
@@ -603,7 +616,7 @@ describe.skipIf(WINDOWS)("steering a session", () => {
     // The composer works for it too: what is typed while a question waits is its answer.
     const t = ok(await r.api.start({ prompt: "Build another FAKE:question" }));
     const second = fine(await r.api.watch(t.id));
-    await settled(r, t.id, "waiting");
+    await asked(t.id);
     expect(await r.remote.send(second.chat, "MariaDB", [])).toEqual({ chat: second.chat });
     await settled(r, t.id, "done");
     expect(said(chatOf(r, t.id), "Thanks, going with MariaDB.")).toBe(true);

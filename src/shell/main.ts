@@ -185,8 +185,13 @@ function chime(): void {
   }
 }
 
+// Other parts of the window (cloud sessions) ask for the same sound this way.
+window.addEventListener("codecork:chime", chime);
+
 chatEvent.on((e) => {
   if (e.type !== "end" && e.type !== "ask") return;
+  // A cloud session's chat fills in from a replay as well as live; it says its own news (shell/cloud.ts).
+  if (e.chat.startsWith("cloud-")) return;
   const away = document.hidden || !document.hasFocus();
   if (state.settings.sound && (away || e.type === "ask")) chime();
   if (!away || !state.settings.notify || !("Notification" in window)) return;

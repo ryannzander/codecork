@@ -1,37 +1,44 @@
 /**
- * Cloud sessions in the sidebar: hand a task to Claude Code running on claude.ai, see what was
- * started from this project, open one in the browser, or continue it here as a normal chat.
+ * Cloud sessions in the sidebar: the account's sessions and what each is doing, a box to start one, and
+ * the word when one finishes or needs an answer. Opening a session shows it as a chat tab
+ * (panes/cloud.ts); the less common actions live in panes/cloudActions.ts and load when first used.
  *
- * The host does the work (src/host/services/cloud.ts). Nothing here runs until the view is first
- * shown or one of its commands is used.
+ * The host does the work (src/host/services/cloud*.ts). Nothing here asks it anything until the view is
+ * first shown, a command is used, or the host says something changed.
  */
-import type { CloudApi, CloudCheck, CloudProblem, CloudSession, CloudStatus, StartResult } from "../host/services/cloud";
+import type { CloudApi, CloudCheck, CloudOverview, CloudProblem, CloudSession, CloudStatus, StartResult } from "../host/services/cloud";
 import { register } from "./commands";
-import { ago, debounce, h, iconBtn } from "./dom";
+import { ago, debounce, Emitter, h, iconBtn } from "./dom";
 import { icons } from "./icons";
+import * as tree from "./layout/tree";
 import { ask, confirm, menu, toast, type MenuItem } from "./menu";
-import { registerRailView, showRailView } from "./rail";
-import { connection, on, reconnected, service } from "./rpc";
+import { lazyPane, registerPane } from "./panes";
+import { refreshRail, registerRailView, showRailView } from "./rail";
+import { app, connection, on, reconnected, service } from "./rpc";
 import { mod, projectChanged, projectKey, save, saved, state } from "./store";
-import { openChat } from "./workspace";
+import { dock } from "./workspace";
 
-const cloud = service<CloudApi>("cloud");
+export const cloud = service<CloudApi>("cloud");
+
+/** Fires whenever the list below was fetched again. */
+export const cloudChanged = new Emitter<void>();
 
 let sessions: CloudSession[] = [];
+let overview: CloudOverview | null = null;
 let status: CloudStatus | null = null;
 /** Why the list or the checks could not be fetched, in words. */
 let loadError = "";
 let loaded = false;
+/** Sessions that finished or asked something and were not looked at since: the number on the sidebar tab. */
+let attention = 0;
 /** The last start that failed, kept on screen until the next try. */
 let problem: { problem: CloudProblem; prompt: string } | null = null;
-/** Sessions with something in flight here: being brought over, or being sent a message. */
-const working = new Map<string, string>();
 /** What went wrong with one session, shown under its row. */
 const rowProblems = new Map<string, CloudProblem>();
 let draft = "";
 let view: View | undefined;
 /** The view stays built while another one shows; it only fetches while it is the one on screen. */
-const visible = (): boolean => !!view?.el.isConnected;
+const visible = (): boolean => !!view?.el.isConnected && !document.hidden;
 
 interface View {
   el: HTMLElement;
@@ -41,34 +48,16 @@ interface View {
   setDraft(text: string): void;
 }
 
-const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+export const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+export const SESSION_ID = /^(?:session|cse)_[A-Za-z0-9_-]{4,120}$/;
+const actions = (): Promise<typeof import("./panes/cloudActions")> => import("./panes/cloudActions");
 
-/** A yes/no question that is not about deleting anything (the stock confirm paints its button red). */
-function proceed(title: string, detail: string, ok: string): Promise<boolean> {
-  return new Promise((resolve) => {
-    const done = (value: boolean): void => {
-      backdrop.remove();
-      resolve(value);
-    };
-    const yes = h("button", { type: "button", class: "btn primary", onclick: () => done(true) }, ok);
-    const box = h(
-      "div",
-      { class: "dialog small", role: "dialog", "aria-modal": "true", "aria-label": title },
-      h("div", { class: "dialog-title" }, title),
-      h("div", { class: "dialog-text" }, detail),
-      h("div", { class: "dialog-foot" }, h("button", { type: "button", class: "btn", onclick: () => done(false) }, "Cancel"), yes),
-    );
-    const backdrop = h("div", { class: "backdrop", onpointerdown: (e: PointerEvent) => e.target === backdrop && done(false) }, box);
-    box.addEventListener("keydown", (e) => {
-      e.stopPropagation();
-      if (e.key === "Escape") done(false);
-    });
-    document.body.append(backdrop);
-    yes.focus();
-  });
-}
+/** The session as last heard from the host. */
+export const sessionOf = (id: string): CloudSession | undefined => sessions.find((s) => s.id === id);
+export const cloudStatus = (): CloudStatus | null => status;
+export const cloudOverview = (): CloudOverview | null => overview;
 
-async function copy(text: string, what: string): Promise<void> {
+export async function copy(text: string, what: string): Promise<void> {
   try {
     await navigator.clipboard.writeText(text);
     toast(`${what} copied`);
@@ -87,31 +76,48 @@ function commandFor(prompt: string): string {
 
 let loadSeq = 0;
 
+function setAttention(n: number): void {
+  if (n === attention) return;
+  attention = n;
+  refreshRail();
+}
+
 /** Fetches the list and, when asked, the checks. A reply for a project that is no longer open is dropped. */
-async function load(opts: { checks?: boolean; fresh?: boolean } = {}): Promise<void> {
+export async function load(opts: { checks?: boolean; fresh?: boolean } = {}): Promise<void> {
   if (!state.project) return;
   const seq = ++loadSeq;
   const project = state.project.path;
   try {
-    const [list, checks] = await Promise.all([cloud.list(), opts.checks ? cloud.status(opts.fresh) : Promise.resolve(status)]);
-    if (seq !== loadSeq || state.project?.path !== project) return;
-    sessions = list;
-    status = checks;
+    const [o, checks] = await Promise.all([cloud.overview(opts.fresh), opts.checks ? cloud.status(opts.fresh) : Promise.resolve(null)]);
+    if (state.project?.path !== project) return;
+    // The checks are kept even when a newer look at the list has started meanwhile: that one may not have asked for them.
+    if (checks) status = checks;
+    if (seq !== loadSeq) {
+      view?.render();
+      return;
+    }
+    overview = o;
+    sessions = o.sessions;
     loadError = "";
+    setAttention(o.attention);
   } catch (err) {
     if (seq !== loadSeq || state.project?.path !== project) return;
     loadError = errorText(err);
   }
   loaded = true;
   view?.render();
+  cloudChanged.emit();
 }
 
 const recheck = debounce(() => {
   if (visible() && state.project) void load({ checks: true });
 }, 400);
 
-function openInBrowser(s: CloudSession): void {
-  if (!s.url) return;
+/** Several pushes in a row (a stream replaying) are one reason to look again, not ten. */
+const reload = debounce(() => void load(), 120);
+
+export function openInBrowser(s: { id: string; url: string }): void {
+  if (!/^https:\/\//i.test(s.url)) return;
   if (!state.desktop) {
     // In a browser tab the link has to open inside the click itself, or it is blocked as a pop-up.
     window.open(s.url, "_blank", "noopener,noreferrer");
@@ -125,11 +131,31 @@ function openInBrowser(s: CloudSession): void {
     .catch((err) => toast(errorText(err), { bad: true }));
 }
 
-async function start(prompt: string, trust = false): Promise<void> {
+/** Opens a web page the session named (its pull request). Only ever an https address. */
+export function openLink(url: string): void {
+  if (!/^https:\/\//i.test(url)) return;
+  if (state.desktop) void app.openExternal(url);
+  else window.open(url, "_blank", "noopener,noreferrer");
+}
+
+/** Shows the session as a chat tab, next to the other chats. */
+export function openCloudSession(id: string): void {
+  if (!SESSION_ID.test(id)) return;
+  const pane = `cloud:${id}`;
+  if (dock.has(pane)) {
+    dock.focus(pane);
+    return;
+  }
+  const talk = (p: string): boolean => p.startsWith("chat:") || p.startsWith("cloud:");
+  const home = tree.groups(dock.layout).find((g) => g.tabs.some(talk));
+  dock.open(pane, home ? { group: home.id } : {});
+}
+
+async function start(prompt: string, trust = false): Promise<boolean> {
   const text = prompt.trim();
   if (!text) {
     view?.focus();
-    return;
+    return false;
   }
   problem = null;
   // The task is on its way: clear the box so the next one can be written while this one starts.
@@ -146,72 +172,29 @@ async function start(prompt: string, trust = false): Promise<void> {
     // Give the task back rather than lose it.
     if (!draft.trim()) setDraft(text);
     toast(result.error.message, { bad: true });
+    showRailView("cloud");
     void load({ checks: true, fresh: true });
-    return;
+    return false;
   }
-  const made = result.session;
-  toast("Cloud session started", { action: "Open", run: () => openInBrowser(made) });
-  void load();
+  await load();
+  openCloudSession(result.session.id);
+  return true;
 }
 
-/** Starts a cloud session for `prompt` in the open project and shows the Cloud view. For "Run in the cloud" elsewhere in the app. */
-export async function startCloudSession(prompt: string): Promise<void> {
+/**
+ * "Run in the cloud" from the composer: says what will be sent and what will not, then starts the session
+ * and opens it. `taken` is called once the task has been handed over, so the composer can clear itself.
+ */
+export async function startCloudSession(prompt: string, taken?: () => void): Promise<void> {
   if (!state.project) {
     toast("Open a project first: a cloud session starts from its repository", { bad: true });
     return;
   }
-  showRailView("cloud");
-  await start(prompt);
-}
-
-async function continueHere(s: CloudSession): Promise<void> {
-  if (working.has(s.id)) return;
-  if (s.state !== "local") {
-    const yes = await proceed(
-      "Continue this session here?",
-      "Claude Code copies the conversation to this computer, switches this folder to the session's branch and writes a short recap, which uses a little of your plan. The cloud session stays as it is: what you do here is not sent back to it.",
-      "Continue here",
-    );
-    if (!yes) return;
-  }
-  working.set(s.id, "Bringing it here…");
-  rowProblems.delete(s.id);
-  view?.render();
-  try {
-    const r = await cloud.teleport(s.id);
-    if ("error" in r) {
-      rowProblems.set(s.id, r.error);
-      toast(r.error.message, { bad: true });
-    } else {
-      openChat(r.chat);
-      if (!r.existing) toast(r.branch ? `Continued here, on branch ${r.branch}` : "Continued here");
-    }
-  } catch (err) {
-    toast(errorText(err), { bad: true });
-  } finally {
-    working.delete(s.id);
-    void load();
-  }
-}
-
-async function followUp(s: CloudSession): Promise<void> {
-  const text = await ask({ title: `Send a message to “${s.title}”`, placeholder: "What should it do next?", ok: "Send" });
-  if (!text) return;
-  working.set(s.id, "Sending…");
-  rowProblems.delete(s.id);
-  view?.render();
-  try {
-    const r = await cloud.send(s.id, text);
-    if ("error" in r) {
-      rowProblems.set(s.id, r.error);
-      toast(r.error.message, { bad: true });
-    } else toast("Message sent to the cloud session", { action: "Open", run: () => openInBrowser(s) });
-  } catch (err) {
-    toast(errorText(err), { bad: true });
-  } finally {
-    working.delete(s.id);
-    void load();
-  }
+  const { startDialog } = await actions();
+  const text = await startDialog(prompt);
+  if (text === null) return;
+  taken?.();
+  await start(text);
 }
 
 async function forget(s: CloudSession): Promise<void> {
@@ -219,6 +202,7 @@ async function forget(s: CloudSession): Promise<void> {
   try {
     await cloud.forget(s.id);
     rowProblems.delete(s.id);
+    if (dock.has(`cloud:${s.id}`)) dock.close(`cloud:${s.id}`);
   } catch (err) {
     toast(errorText(err), { bad: true });
   }
@@ -234,75 +218,111 @@ async function addByLink(): Promise<void> {
   });
   if (!ref) return;
   try {
-    await cloud.add(ref);
+    const s = await cloud.add(ref);
+    await load();
+    openCloudSession(s.id);
   } catch (err) {
     toast(errorText(err), { bad: true });
   }
-  void load();
 }
 
-function sessionMenu(s: CloudSession, at: HTMLElement | { x: number; y: number }): void {
-  const busy = working.has(s.id);
-  const items: MenuItem[] = [
+/** Runs one of the less common actions and puts what went wrong under the session's row. */
+function act(s: CloudSession, run: (a: Awaited<ReturnType<typeof actions>>) => Promise<CloudProblem | void>): void {
+  rowProblems.delete(s.id);
+  void actions()
+    .then(run)
+    .then((wrong) => {
+      if (wrong) rowProblems.set(s.id, wrong);
+      view?.render();
+    })
+    .catch((err) => toast(errorText(err), { bad: true }));
+}
+
+/** What can be done with a session, for its row here and its tab's header. */
+export function sessionMenuItems(s: CloudSession): MenuItem[] {
+  const foreign = !!s.repo && !!status?.repo && s.repo.toLowerCase() !== status.repo.toLowerCase();
+  const notHere = foreign ? `It works on ${s.repo}, not on this project's repository` : undefined;
+  return [
     { label: "Open in the browser", icon: icons.external, run: () => openInBrowser(s) },
-    { label: s.state === "local" ? "Open the chat that continues it" : "Continue here", detail: s.state === "local" ? undefined : "Bring the conversation and its branch to this computer", icon: icons.download, disabled: busy, run: () => void continueHere(s) },
-    { label: "Send a message…", detail: "Queue a follow-up into the cloud session", icon: icons.up, disabled: busy || s.state === "archived" || s.state === "missing", run: () => void followUp(s) },
+    { sep: true },
+    { label: "View changes", detail: notHere ?? "What it changed, against where it started", icon: icons.diff, disabled: foreign, run: () => act(s, (a) => a.viewChanges(s)) },
+    { label: "Check out its branch", detail: notHere ?? (s.work?.branch ? s.work.branch : "Fetch the branch it pushed and switch to it"), icon: icons.branch, disabled: foreign, run: () => act(s, (a) => a.checkout(s)) },
+    { label: s.state === "local" ? "Open the chat that continues it" : "Continue in a local chat", detail: s.state === "local" ? undefined : "Bring the conversation and its branch to this computer", icon: icons.download, run: () => act(s, (a) => a.continueHere(s)) },
+    ...(s.work?.pr ? [{ label: "Open the pull request", icon: icons.pullRequest, run: () => openLink(s.work!.pr!) } as MenuItem] : []),
     { sep: true },
     { label: "Copy link", icon: icons.copy, run: () => void copy(s.url, "Link") },
     { label: "Copy session ID", icon: icons.copy, run: () => void copy(s.id, "Session ID") },
     { sep: true },
     { label: "Remove from this list", detail: "The session stays on claude.ai", icon: icons.x, run: () => void forget(s) },
   ];
-  menu(at, items, at instanceof HTMLElement ? { align: "right" } : {});
 }
 
 // ---- the view -------------------------------------------------------------------------------
 
-const CHIPS: Record<CloudSession["state"], { text: string; cls: string; title: string }> = {
-  starting: { text: "Starting…", cls: "busy", title: "Claude Code is creating the session" },
-  cloud: { text: "In the cloud", cls: "cloud", title: "Started on claude.ai. CodeCork cannot see how far it is: open it to check." },
-  local: { text: "Continued here", cls: "local", title: "This session was brought to this computer and continues in a chat" },
-  archived: { text: "Archived", cls: "off", title: "Archived on claude.ai: it no longer takes messages" },
-  missing: { text: "Not found", cls: "bad", title: "Claude Code could not find it on the account it is signed in to" },
-};
+export interface Chip {
+  text: string;
+  cls: string;
+  title: string;
+}
 
-function problemBox(p: CloudProblem, actions: HTMLElement[] = []): HTMLElement {
+/** How a session stands, in a word or two. */
+export function chipOf(s: CloudSession): Chip {
+  if (s.state === "starting") return { text: "Starting…", cls: "busy", title: "Claude Code is creating the session" };
+  if (s.state === "archived") return { text: "Archived", cls: "off", title: "Archived on claude.ai: it no longer takes messages" };
+  if (s.state === "missing") return { text: "Not found", cls: "bad", title: "Claude Code could not find it on the account it is signed in to" };
+  if (s.phase === "waiting") return { text: "Needs you", cls: "wait", title: "It asked something and is waiting for the answer" };
+  if (s.phase === "working") return { text: "Working", cls: "busy", title: "The agent is working" };
+  if (s.phase === "failed") return { text: "Failed", cls: "bad", title: "It stopped with a problem" };
+  if (s.phase === "done") return { text: "Done", cls: "done", title: "It finished its last turn" };
+  if (s.phase === "stopped") return { text: "Stopped", cls: "off", title: "Its last turn was stopped" };
+  if (s.state === "local") return { text: "Continued here", cls: "local", title: "This session was brought to this computer and continues in a chat" };
+  return { text: "In the cloud", cls: "cloud", title: "Started on claude.ai. This version of Claude Code does not say how far it is: open it to check." };
+}
+
+export function chipNode(c: Chip): HTMLElement {
+  return h("span", { class: `cl-chip ${c.cls}`, title: c.title }, c.cls === "busy" ? h("i", { class: "spin" }) : h("i", { class: "cl-dot" }), c.text);
+}
+
+export function problemBox(p: { message: string; fix?: string }, acts: HTMLElement[] = []): HTMLElement {
   return h(
     "div",
     { class: "cl-problem", role: "alert" },
     h("i", { html: icons.warn }),
     h("div", { class: "cl-problem-text" }, h("b", {}, p.message), p.fix ? h("span", {}, p.fix) : null),
-    actions.length ? h("div", { class: "cl-problem-acts" }, ...actions) : null,
+    acts.length ? h("div", { class: "cl-problem-acts" }, ...acts) : null,
   );
 }
 
-function checkRow(c: CloudCheck): HTMLElement {
-  return h("div", { class: `cl-check ${c.level}` }, h("i", { html: c.level === "block" ? icons.x : icons.warn }), h("div", {}, h("b", {}, c.title), c.fix ? h("span", {}, c.fix) : null));
+export function checkRow(c: CloudCheck): HTMLElement {
+  // The one warning with a one-click cure: what is only on this computer can be pushed from here.
+  const push = c.id === "branch" && c.level === "warn" && /not pushed|not on GitHub/.test(c.title);
+  return h(
+    "div",
+    { class: `cl-check ${c.level}` },
+    h("i", { html: c.level === "block" ? icons.x : icons.warn }),
+    h("div", {}, h("b", {}, c.title), c.fix ? h("span", {}, c.fix) : null),
+    push ? h("button", { type: "button", class: "btn cl-push", onclick: (e: MouseEvent) => void actions().then((a) => a.pushNow(e.currentTarget as HTMLButtonElement)) }, "Push now") : null,
+  );
 }
 
 function sessionRow(s: CloudSession): HTMLElement {
-  const busy = working.get(s.id);
   const starting = s.state === "starting";
-  const chip = busy ? { text: busy, cls: "busy", title: "" } : CHIPS[s.state];
+  const when = s.updatedAt ?? s.createdAt;
+  const branch = s.work?.branch ?? s.branch;
   const meta = h(
     "span",
     { class: "cl-meta" },
-    h("span", { class: `cl-chip ${chip.cls}`, title: chip.title }, chip.cls === "busy" ? h("i", { class: "spin" }) : h("i", { class: "cl-dot" }), chip.text),
-    h("span", { class: "cl-when", title: new Date(s.createdAt).toLocaleString() }, ago(s.createdAt)),
-    s.branch ? h("span", { class: "cl-branch", title: `Started from ${s.branch}` }, s.branch) : null,
+    chipNode(chipOf(s)),
+    when ? h("span", { class: "cl-when", title: `Last activity ${new Date(when).toLocaleString()}` }, ago(when)) : null,
+    s.listed && s.repo ? h("span", { class: "cl-branch", title: `Works on ${s.repo}` }, s.repo) : branch ? h("span", { class: "cl-branch", title: s.work?.branch ? `Its branch: ${branch}` : `Started from ${branch}` }, branch) : null,
   );
   const main = h(
     "button",
-    {
-      type: "button",
-      class: "cl-main",
-      disabled: starting,
-      title: starting ? s.title : `${s.prompt ?? s.title}\n\nOpen in the browser`,
-      onclick: () => openInBrowser(s),
-    },
-    h("span", { class: "cl-title" }, s.title),
+    { type: "button", class: "cl-main", disabled: starting, title: starting ? s.title : `${s.prompt ?? s.title}\n\nOpen`, onclick: () => openCloudSession(s.id) },
+    h("span", { class: "cl-title" }, s.unread ? h("i", { class: "cl-unread", title: "Something new since you last looked" }) : null, s.title),
     meta,
   );
+  const more = (at: HTMLElement | { x: number; y: number }): void => void menu(at, sessionMenuItems(s), at instanceof HTMLElement ? { align: "right" } : {});
   const row = h(
     "div",
     {
@@ -310,23 +330,16 @@ function sessionRow(s: CloudSession): HTMLElement {
       oncontextmenu: (e: MouseEvent) => {
         if (starting) return;
         e.preventDefault();
-        sessionMenu(s, { x: e.clientX, y: e.clientY });
+        more({ x: e.clientX, y: e.clientY });
       },
     },
     main,
-    starting
-      ? null
-      : h(
-          "div",
-          { class: "cl-acts" },
-          iconBtn(icons.download, s.state === "local" ? "Open the chat that continues it" : "Continue here", () => void continueHere(s)),
-          iconBtn(icons.more, "More", (e) => sessionMenu(s, e.currentTarget as HTMLElement)),
-        ),
+    starting ? null : h("div", { class: "cl-acts" }, iconBtn(icons.external, "Open in the browser", () => openInBrowser(s)), iconBtn(icons.more, "More", (e) => more(e.currentTarget as HTMLElement))),
   );
   const wrong = rowProblems.get(s.id);
   return h(
     "div",
-    { class: "cl-entry", role: "listitem" },
+    { class: "cl-entry", role: "listitem", "data-session": s.id },
     row,
     s.note ? h("div", { class: "cl-note", title: s.note }, s.note) : null,
     wrong ? h("div", { class: "cl-note bad" }, wrong.message, wrong.fix ? ` ${wrong.fix}` : "") : null,
@@ -339,8 +352,8 @@ function create(): View {
   const go = h("button", { type: "button", class: "cl-start", title: `Start a cloud session  ${mod()}Enter` }, h("i", { html: icons.cloud }), h("span", {}, "Start"));
   const box = h("div", { class: "cl-box" }, input, h("div", { class: "cl-box-row" }, where, go));
   const notices = h("div", { class: "cl-notices" });
-  const list = h("div", { class: "list cl-list", role: "list" });
-  const foot = h("div", { class: "cl-foot" }, "CodeCork lists what was started here. Progress shows on claude.ai.");
+  const list = h("div", { class: "list cl-list", role: "list", "aria-label": "Cloud sessions" });
+  const foot = h("div", { class: "cl-foot" });
 
   const grow = (): void => {
     input.style.height = "auto";
@@ -382,8 +395,23 @@ function create(): View {
         : failed && ["terminal", "setup", "garbage", "timeout"].includes(failed.problem.code)
           ? [h("button", { type: "button", class: "btn", title: "Run it in a terminal yourself, then add the session here by its link", onclick: () => void copy(commandFor(failed.prompt), "Command") }, "Copy the command")]
           : [];
+    const again = (): HTMLElement => h("button", { type: "button", class: "btn", onclick: () => void load({ checks: true, fresh: true }) }, "Try again");
+    // Signed out is already said by the checks, in more useful words.
+    const cloudDown = overview?.problem && !(overview.problem.reason === "signin" && blocks.some((c) => c.id === "account")) ? overview.problem : undefined;
     notices.replaceChildren(
-      ...(loadError ? [problemBox({ code: "failed", message: "Could not reach the cloud service", fix: loadError }, [h("button", { type: "button", class: "btn", onclick: () => void load({ checks: true, fresh: true }) }, "Try again")])] : []),
+      ...(loadError ? [problemBox({ message: "Could not reach CodeCork's own service", fix: loadError }, [again()])] : []),
+      ...(cloudDown
+        ? [
+            problemBox(
+              cloudDown.reason === "offline"
+                ? { message: "The cloud could not be reached", fix: "Showing what is saved on this computer. It is asked again on its own." }
+                : cloudDown.reason === "signin"
+                  ? { message: "Claude Code is not signed in with a claude.ai account", fix: "Run `claude auth login` in a terminal, then try again." }
+                  : { message: cloudDown.message },
+              [again()],
+            ),
+          ]
+        : []),
       ...(failed ? [problemBox(failed.problem, retry)] : []),
       // A start that failed for a reason the checks already name would say it twice.
       ...blocks.filter((c) => c.title !== failed?.problem.message).map(checkRow),
@@ -391,18 +419,22 @@ function create(): View {
     );
 
     if (!loaded) list.replaceChildren(h("div", { class: "cl-empty" }, h("i", { class: "spin" })));
-    else if (sessions.length) list.replaceChildren(...sessions.map(sessionRow));
-    else
+    else if (sessions.length) {
+      const mine = sessions.filter((s) => !s.listed);
+      const others = sessions.filter((s) => s.listed);
+      list.replaceChildren(...mine.map(sessionRow), ...(others.length ? [h("div", { class: "cl-sub" }, "Elsewhere on your account"), ...others.map(sessionRow)] : []));
+    } else
       list.replaceChildren(
         h(
           "div",
           { class: "cl-empty" },
           h("i", { class: "cl-empty-ic", html: icons.cloud }),
           h("p", {}, "A cloud session runs Claude Code on Anthropic's servers, from this project's repository, so it keeps working while this computer is closed."),
-          h("p", {}, "Describe a task above to start one, then open it in the browser or continue it here."),
+          h("p", {}, "Describe a task above to start one. It opens here as a chat you can follow and steer."),
         ),
       );
-    foot.hidden = sessions.length === 0;
+    foot.hidden = sessions.length === 0 || overview?.listing !== "local";
+    foot.textContent = "This version of Claude Code does not list your account's cloud sessions: only the ones started or added here are shown.";
   }
 
   const el = h(
@@ -421,6 +453,7 @@ function create(): View {
     shown: () => {
       grow();
       render();
+      void cloud.focus(true).catch(() => undefined);
       void load({ checks: true });
     },
     focus: () => input.focus(),
@@ -437,18 +470,70 @@ function setDraft(text: string): void {
   view?.setDraft(text);
 }
 
-/** Registers the Cloud view in the sidebar and its commands. Cheap: nothing is built or fetched until first use. */
+// ---- news from a session -----------------------------------------------------------------------
+
+interface Note {
+  root: string;
+  id: string;
+  title: string;
+  kind: "waiting" | "done" | "failed";
+}
+
+/** A session finished or needs an answer: a sound, a system notification when the window is away, a line here otherwise. */
+function announce(n: Note): void {
+  if (state.project?.path !== n.root) return;
+  reload();
+  const away = document.hidden || !document.hasFocus();
+  // The app's one chime lives with the rest of its sounds, in main.ts.
+  if (state.settings.sound && (away || n.kind === "waiting")) window.dispatchEvent(new CustomEvent("codecork:chime"));
+  const body = n.kind === "waiting" ? "Needs your answer" : n.kind === "done" ? "Finished in the cloud" : "Stopped with a problem";
+  const open = (): void => openCloudSession(n.id);
+  if (!away) {
+    // Looking right at it already: nothing to add.
+    const pane = `cloud:${n.id}`;
+    const showing = dock.has(pane) && tree.groups(dock.layout).some((g) => g.active === pane);
+    if (!showing) toast(`${n.title}: ${body.toLowerCase()}`, { action: "Open", run: open, bad: n.kind === "failed" });
+    return;
+  }
+  if (!state.settings.notify || !("Notification" in window)) return;
+  const show = (): void => {
+    const note = new Notification(n.title, { body, silent: true, tag: `cloud-${n.id}` });
+    note.onclick = () => {
+      window.focus();
+      open();
+    };
+  };
+  if (Notification.permission === "granted") show();
+  else if (Notification.permission === "default") void Notification.requestPermission().then((p) => p === "granted" && show());
+}
+
+/** Registers the Cloud view in the sidebar, the session tab and the commands. Cheap: nothing is built or fetched until first use. */
 export function registerCloud(): void {
   draft = saved(projectKey("cloud.draft"), "");
   registerRailView({
     id: "cloud",
     title: "Cloud",
     icon: icons.cloud,
+    count: () => attention,
     create: () => {
       view ??= create();
       return { el: view.el, shown: view.shown };
     },
   });
+  registerPane(
+    lazyPane(
+      {
+        kind: "cloud",
+        title: (id) => sessionOf(id)?.title ?? "Cloud session",
+        icon: icons.cloud,
+        menu: (id) => {
+          const s = sessionOf(id);
+          return s ? sessionMenuItems(s).filter((i) => !("sep" in i)).slice(0, 4) : [];
+        },
+      },
+      () => import("./panes/cloud"),
+    ),
+  );
 
   const project = (): boolean => !!state.project;
   register(
@@ -476,19 +561,31 @@ export function registerCloud(): void {
   );
 
   on<{ root: string }>("cloud", "changed", (e) => {
-    if (view && state.project?.path === e.root) void load();
+    if (state.project?.path === e.root && (view || dock.layout.root)) reload();
+  });
+  on<Note>("cloud", "notify", announce);
+  on<{ root: string; message: string; fix?: string }>("cloud", "say", (e) => {
+    if (state.project?.path === e.root) toast([e.message, e.fix].filter(Boolean).join(" "), { bad: true });
   });
   // A commit or a push changes what the cloud would see.
   on("git", "status", recheck);
+  // The number on the tab is worth having before the view was ever opened. It comes from what is saved on
+  // this computer: nothing is asked of the cloud for it.
+  const count = (): void => {
+    if (state.project && !loaded) void cloud.list().then((l) => !loaded && setAttention(l.filter((s) => s.unread).length), () => undefined);
+  };
+  setTimeout(count, 2500);
   projectChanged.on(() => {
+    setTimeout(count, 2500);
     loadSeq++;
     sessions = [];
+    overview = null;
     status = null;
     loadError = "";
     loaded = false;
     problem = null;
-    working.clear();
     rowProblems.clear();
+    setAttention(0);
     draft = saved(projectKey("cloud.draft"), "");
     view?.setDraft(draft);
     view?.render();
@@ -498,8 +595,18 @@ export function registerCloud(): void {
   connection.on((up) => {
     if (up && reconnected() && view && state.project) void load({ checks: visible() });
   });
+  // The host only keeps asking the cloud while a window says the list is on screen.
+  setInterval(() => {
+    if (visible() && state.project) void cloud.focus(true).catch(() => undefined);
+  }, 15_000);
+  document.addEventListener("visibilitychange", () => {
+    if (visible() && state.project) {
+      void cloud.focus(true).catch(() => undefined);
+      void load();
+    }
+  });
   // "5m" becomes "6m" without anything else happening.
   setInterval(() => {
-    if (!document.hidden && view?.el.isConnected && sessions.length) view.render();
+    if (visible() && sessions.length) view?.render();
   }, 60_000);
 }

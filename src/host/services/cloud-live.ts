@@ -195,6 +195,8 @@ export function liveCloud(ctx: LiveContext): LiveCloud {
     const q = live?.mirror.question()?.questions[0];
     // "Working" is only said while something can tell when it stops being true: the CLI's list, or a stream.
     if (!everListed && live?.attach?.state !== "live" && (rest.phase === "working" || rest.phase === "waiting")) rest.phase = undefined;
+    // A connected stream knows this very moment; what is saved trails it by the time it takes a burst to settle.
+    if (live?.attach?.state === "live" && live.mirror.phase) rest.phase = live.mirror.phase;
     return { ...rest, ...(live?.stream ? { stream: live.stream, streamDetail: live.detail } : {}), ...(q ? { question: { text: q.question, options: q.options } } : {}) };
   };
 
@@ -412,7 +414,7 @@ export function liveCloud(ctx: LiveContext): LiveCloud {
     if (disposed || !dir || app.windows === 0) return;
     const looking = viewing > Date.now();
     // A CLI that lists no cloud sessions is asked rarely, and only while the view shows: an update may change that.
-    const base = looking ? (!everListed ? t.pollIdle * 4 : busy(dir) ? t.pollActive : t.pollIdle) : everListed && busy(dir) ? t.pollBackground : 0;
+    const base = looking ? (!everListed ? t.pollIdle * 4 : busy(dir) ? t.pollActive : t.pollIdle) : (everListed || !refreshedAt) && busy(dir) ? t.pollBackground : 0;
     if (!base) return;
     const wait = Math.min(t.pollMax, base * 2 ** Math.min(6, failures));
     pollTimer = setTimeout(() => {
@@ -450,6 +452,9 @@ export function liveCloud(ctx: LiveContext): LiveCloud {
     if (!text) return problem("invalid", "Write a message first.");
     if (text.length > MAX_MESSAGE) return problem("invalid", "That message is too long.");
     const live = liveFor(dir, s);
+    // The stream is just being opened (the tab was opened a moment ago): give it a moment, so the message
+    // goes the way that shows its answer and can settle a waiting question.
+    for (let waited = 0; live.attach?.state === "connecting" && waited < 3000 && !disposed; waited += 40) await new Promise((r) => setTimeout(r, 40));
     if (live.attach?.state === "live") {
       // A question that is waiting takes the message as its answer.
       const answer = live.mirror.reply(text);
@@ -659,7 +664,8 @@ export function liveCloud(ctx: LiveContext): LiveCloud {
     remote: remoteChats,
     visible,
     adopt: (dir, session) => {
-      schedule();
+      // A CLI that lists cloud sessions will list this one now: ask, so its progress shows without waiting for the next poll.
+      if (app.windows !== 0 && !disposed) void refresh();
       if (!ctx.noteBranches) return;
       // Remember which branches were already on the remote, so the one this session pushes can be told apart.
       void work.claudeBranches(dir).then((heads) => {
