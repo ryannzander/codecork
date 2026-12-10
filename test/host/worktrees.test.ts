@@ -9,6 +9,7 @@ import { afterAll, afterEach, describe, expect, it } from "vitest";
 import type { Chat } from "../../src/core/chat";
 import { gitService } from "../../src/host/services/git";
 import { worktreesService, type CreateOptions, type MergePreview, type MergeResult, type NameCheck, type RemovalCheck, type WorktreeInfo, type WorktreesState } from "../../src/host/services/worktrees";
+import { places } from "../../src/host/services/worktree-paths";
 import { projectKey } from "../../src/host/store";
 import { FakeLog, script, sleep, tmp, waitFor } from "../fixtures/harness";
 import { TestHost, type TestHostOptions } from "../fixtures/host";
@@ -22,6 +23,13 @@ process.env.GIT_CONFIG_NOSYSTEM = "1";
 for (const key of Object.keys(process.env)) if (/^GIT_(AUTHOR|COMMITTER)_|^GIT_CONFIG_(COUNT|KEY_|VALUE_)/.test(key)) delete process.env[key];
 
 const log = new FakeLog();
+
+/**
+ * The time allowed for the two tests that start git hundreds or thousands of times. Starting a process takes a
+ * few milliseconds on Linux and ten times that on Windows and on the Macs the tests run on, where such a test
+ * does not fit the usual 20 seconds however fast each call is.
+ */
+const MANY_PROCESSES = 240_000;
 
 /** Runs git the way a person would in a terminal. */
 function g(cwd: string, ...args: string[]): string {
@@ -121,6 +129,44 @@ async function release(r: Rig, dir: string, id: string): Promise<void> {
 const branches = (root: string): string[] => g(root, "for-each-ref", "--format=%(refname:short)", "refs/heads").split("\n").filter(Boolean).sort();
 const listed = (root: string): string[] => g(root, "worktree", "list", "--porcelain").split("\n").filter((l) => l.startsWith("worktree ")).map((l) => l.slice(9));
 
+/**
+ * A new folder outside the app, under the name the system itself gives it. A worktree made there by hand is
+ * known to the app only through git, which prints that name: on Windows the temp folder the tests are handed
+ * goes by a short alias of it (`RUNNER~1`), and nothing can turn git's answer back into the alias.
+ */
+const outsideFolder = (name: string): string => path.join(fs.realpathSync.native(tmp()), name);
+
+/** What git lists, as folders rather than as git's spelling of them. */
+const listedFolders = (root: string): string[] => listed(root).map((p) => places.canon(p));
+
+/** True where capitals do not tell this repository's branches apart: git wrote that down when it made the repository. */
+const foldsNames = (root: string): boolean => {
+  try {
+    return g(root, "config", "--type=bool", "--get", "core.ignorecase").trim() === "true";
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Deletes a worktree's folder behind the app's back, the way `rm -rf` in a terminal does.
+ *
+ * Where the app has nothing running in the folder it simply goes. On Windows a folder that a running program
+ * works in cannot be deleted by anyone: everything in it goes and the empty folder stays behind until the
+ * program has gone. That is what a person deleting it there is left with, so it is what the app has to cope
+ * with: either way nothing of the checkout is left afterwards, which is checked here.
+ */
+function vanish(dir: string): void {
+  try {
+    fs.rmSync(dir, { recursive: true, force: true });
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code ?? "";
+    if (process.platform !== "win32" || !["EBUSY", "EPERM", "ENOTEMPTY"].includes(code)) throw err;
+  }
+  if (process.platform !== "win32") expect(fs.existsSync(dir), dir).toBe(false);
+  expect(fs.existsSync(dir) ? fs.readdirSync(dir) : [], dir).toEqual([]);
+}
+
 const commitIn = (dir: string, file: string, text: string, message: string): void => {
   write(dir, file, text);
   g(dir, "add", "-A");
@@ -175,7 +221,7 @@ describe("a new chat in a worktree", () => {
     expect(await r.host.call("openProject", stranger)).toEqual({ confirm: stranger });
     expect(await r.host.call("openProject", path.dirname(made.path))).toEqual({ confirm: path.dirname(made.path) });
     // A worktree someone made in a terminal asks too, even though it belongs to a project that is open.
-    const outside = path.join(tmp(), "by-hand");
+    const outside = outsideFolder("by-hand");
     g(r.root, "worktree", "add", "-q", "-b", "by-hand", outside);
     await r.host.call("openProject", r.root);
     await r.wt("refresh");
@@ -280,9 +326,33 @@ describe("a new chat in a worktree", () => {
     expect(await r.wt("suggest", 42)).toBe("work");
   });
 
-  it("takes long names and unusual characters, each to a folder of its own", async () => {
+  // A dozen worktrees made and removed, and every look in between asks git about each of them.
+  it("takes long names and unusual characters, each to a folder of its own", { timeout: MANY_PROCESSES }, async () => {
     const r = await rig();
-    const names = ["feature/dark-mode", "Feature/Dark-Mode", "fonctionnalité/été", "日本語", "user/bug#42-(urgent)!", "x".repeat(180), `${"x".repeat(180)}y`, "a'b\"c$d`e;f&g|h"];
+    const names = ["feature/dark-mode", "fonctionnalité/été", "日本語", "user/bug#42-(urgent)!", "x".repeat(100), `${"x".repeat(100)}y`, "a'b$c`d;e&f"];
+    // Git keeps a branch as a file named after it, so what Windows cannot name a file, it cannot have as a branch:
+    // there those are refused in words before git is asked; everywhere else they are branches like any other.
+    const notOnWindows = ["x".repeat(180), `${"x".repeat(180)}y`, "a'b\"c$d`e;f&g|h", "notes/aux", "trailing./dot"];
+    if (process.platform === "win32") {
+      for (const name of notOnWindows) {
+        await expect(r.create(name), name).rejects.toThrow(/^Windows cannot keep a branch under that name/);
+        expect(await r.wt<NameCheck>("check", name), name).toMatchObject({ ok: false, problem: expect.stringMatching(/^Windows cannot keep a branch under that name/) });
+      }
+    } else names.push(...notOnWindows);
+    // Two names that differ only in capitals are two branches only where the disk tells capitals apart.
+    const twin = "Feature/Dark-Mode";
+    if (foldsNames(r.root)) {
+      await r.create("feature/dark-mode");
+      await r.host.open(r.root);
+      const words = "There is a branch called feature/dark-mode already, and on this computer capitals do not tell branch names apart. Use that name, or pick another.";
+      expect(await r.wt<NameCheck>("check", twin)).toEqual({ ok: false, exists: true, problem: words });
+      await expect(r.create(twin)).rejects.toThrow(words);
+      await expect(r.create(twin, { useExisting: true })).rejects.toThrow(words);
+      // A folder of branches goes by the spelling it already has on the disk.
+      expect(await r.wt<NameCheck>("check", "Feature/other")).toEqual({ ok: false, problem: "On this computer capitals do not tell branch names apart, and feature/dark-mode exists already. Write this one as feature/other." });
+      expect(branches(r.root)).toEqual(["feature/dark-mode", "main"]);
+      expect(await r.wt("remove", r.item("feature/dark-mode").path, { keepBranch: false })).toEqual({ ok: true });
+    } else names.splice(1, 0, twin);
     const folders = new Set<string>();
     for (const name of names) {
       const made = await r.create(name);
@@ -297,6 +367,33 @@ describe("a new chat in a worktree", () => {
     for (const name of names) expect(await r.wt("remove", r.item(name).path, { keepBranch: false })).toEqual({ ok: true });
     expect(branches(r.root)).toEqual(["main"]);
     expect(fs.existsSync(path.join(r.folder, projectKey(r.root)))).toBe(false);
+  });
+
+  it("where capitals do not tell names apart, a name that differs only in capitals is the same branch", async () => {
+    const r = await rig();
+    // Git notes this about the disk when it makes a repository. Set by hand here, so the rule is checked on every system.
+    g(r.root, "config", "core.ignorecase", "true");
+    g(r.root, "branch", "Fix-Login");
+    g(r.root, "branch", "Team/one");
+    const same = "There is a branch called Fix-Login already, and on this computer capitals do not tell branch names apart. Use that name, or pick another.";
+    expect(await r.wt<NameCheck>("check", "fix-login")).toEqual({ ok: false, exists: true, problem: same });
+    await expect(r.create("fix-login")).rejects.toThrow(same);
+    await expect(r.create("FIX-LOGIN", { useExisting: true })).rejects.toThrow(same);
+    // A suggestion never lands on a name that is taken under other capitals.
+    expect(await r.wt("suggest", "Fix login")).toBe("fix-login-2");
+    // A folder of branches keeps the spelling it has.
+    expect(await r.wt<NameCheck>("check", "team/two")).toEqual({ ok: false, problem: "On this computer capitals do not tell branch names apart, and Team/one exists already. Write this one as Team/two." });
+    await expect(r.create("team/two")).rejects.toThrow(/Write this one as Team\/two\.$/);
+    expect(branches(r.root)).toEqual(["Fix-Login", "Team/one", "main"]);
+    expect(listed(r.root)).toHaveLength(1);
+
+    // Written the way they are, the names work like any other.
+    expect(await r.wt<NameCheck>("check", "Fix-Login")).toMatchObject({ ok: true, exists: true });
+    expect(await r.wt<NameCheck>("check", "Team/two")).toMatchObject({ ok: true });
+    const made = await r.create("Team/two");
+    expect(g(made.path, "rev-parse", "--abbrev-ref", "HEAD").trim()).toBe("Team/two");
+    const old = await r.create("Fix-Login", { useExisting: true });
+    expect(g(old.path, "rev-parse", "--abbrev-ref", "HEAD").trim()).toBe("Fix-Login");
   });
 
   it("refuses names git would misread, and leaves nothing behind", async () => {
@@ -895,8 +992,8 @@ describe("removing a worktree", () => {
 describe("worktrees made or lost outside the app", () => {
   it("lists the ones git knows, with their branch and changes", async () => {
     const r = await rig();
-    const outside = path.join(tmp(), "hand made");
-    const detached = path.join(tmp(), "detached");
+    const outside = outsideFolder("hand made");
+    const detached = outsideFolder("detached");
     g(r.root, "worktree", "add", "-q", "-b", "by-hand", outside);
     g(r.root, "worktree", "add", "-q", "--detach", detached);
     write(outside, "x.txt", "x\n");
@@ -927,11 +1024,11 @@ describe("worktrees made or lost outside the app", () => {
     g(a.path, "add", "-A");
     g(a.path, "commit", "-q", "-m", "Committed before the folder went");
     const b = await r.create("also-lost");
-    const outside = path.join(tmp(), "stale");
+    const outside = outsideFolder("stale");
     g(r.root, "worktree", "add", "-q", "-b", "stale", outside);
     await r.host.open(r.root);
 
-    for (const dir of [a.path, b.path, outside]) fs.rmSync(dir, { recursive: true, force: true });
+    for (const dir of [a.path, b.path, outside]) vanish(dir);
     await r.wt("refresh");
     expect(r.list().items.map((i) => [i.branch, i.missing])).toEqual([["main", undefined], ["lost", true], ["also-lost", true], ["stale", true]]);
     await expect(r.wt("mergePreview", a.path)).rejects.toThrow("The folder of this worktree is gone. Restore it first.");
@@ -956,7 +1053,7 @@ describe("worktrees made or lost outside the app", () => {
     const r = await rig();
     const made = await r.create("vanishing");
     expect(r.host.state().project?.path).toBe(made.path);
-    fs.rmSync(made.path, { recursive: true, force: true });
+    vanish(made.path);
     await r.wt("refresh");
     expect(r.host.state().project?.path).toBe(r.root);
     expect(r.host.pushes("worktrees", "gone")).toEqual([{ branch: "vanishing" }]);
@@ -975,7 +1072,7 @@ describe("worktrees made or lost outside the app", () => {
     commitIn(a.path, "kept.txt", "k\n", "Keep");
     // What a dev server that outlived its folder leaves behind: new files, and nothing of the checkout.
     for (const dir of [a.path, b.path]) {
-      fs.rmSync(dir, { recursive: true, force: true });
+      vanish(dir);
       write(dir, ".next/cache/junk.bin", "written after the folder was deleted\n");
     }
     await r.wt("refresh");
@@ -1002,7 +1099,7 @@ describe("worktrees made or lost outside the app", () => {
     expect(branches(r.root)).toEqual(["left-a", "left-b", "main"]);
 
     // And discarding one in that state does not need git's help to remove a folder that is not a checkout.
-    fs.rmSync(a.path, { recursive: true, force: true });
+    vanish(a.path);
     write(a.path, "stray.txt", "stray\n");
     await r.wt("refresh");
     expect(await r.wt("remove", a.path, { keepBranch: true })).toEqual({ ok: true });
@@ -1013,19 +1110,73 @@ describe("worktrees made or lost outside the app", () => {
 
   it("a locked worktree whose drive is away is not dropped by restoring another", async () => {
     const r = await rig();
-    const away = path.join(tmp(), "on-a-drive");
+    const away = outsideFolder("on-a-drive");
     g(r.root, "worktree", "add", "-q", "-b", "portable", away);
     g(r.root, "worktree", "lock", away);
-    fs.rmSync(away, { recursive: true, force: true });
+    vanish(away);
     const made = await r.create("normal");
-    fs.rmSync(made.path, { recursive: true, force: true });
+    vanish(made.path);
     await r.host.open(r.root);
     await r.wt("restore", made.path);
-    expect(listed(r.root)).toContain(away);
+    expect(listedFolders(r.root)).toContain(away);
     // Asked for by name, git itself refuses to drop a locked one.
     await r.wt("refresh");
+    expect(r.item("portable")).toMatchObject({ path: away, missing: true });
     await expect(r.wt("forget", away)).rejects.toThrow(/locked/);
-    expect(listed(r.root)).toContain(away);
+    expect(listedFolders(r.root)).toContain(away);
+  });
+});
+
+describe("a project and a worktrees folder reached under another name", () => {
+  it("are matched to what git calls them as folders, not as text", async () => {
+    // On a person's machine the app's path for a folder and git's can differ in capitals or, on Windows, by an
+    // old-style short name. A link gives the same situation on any system: two names, one folder.
+    const real = repo();
+    const realFolder = tmp("codecork-wt-folder-");
+    const names = tmp("codecork-wt-alias-");
+    const alias = path.join(names, "project");
+    const folder = path.join(names, "trees");
+    fs.symlinkSync(real, alias, "junction");
+    fs.symlinkSync(realFolder, folder, "junction");
+    const r = await rig({ root: alias, host: { settings: { worktreesFolder: folder } } });
+    expect(r.host.state().project?.path).toBe(alias);
+    expect(places.same(g(alias, "rev-parse", "--show-toplevel").trim(), alias)).toBe(true);
+    expect(path.resolve(g(alias, "rev-parse", "--show-toplevel").trim())).not.toBe(alias);
+
+    // Made under the names the app was given, by the project's own name.
+    const made = await r.create("through-a-link", { message: script([{ say: "hello" }]) });
+    expect(made.path).toBe(path.join(folder, projectKey(alias), "through-a-link"));
+    await r.host.idle(made.chat!);
+    write(made.path, "new.txt", "n\n");
+    const outside = outsideFolder("by-hand");
+    g(real, "worktree", "add", "-q", "-b", "by-hand", outside);
+    await r.wt("refresh");
+
+    // Each folder is listed once, under the path the app holds for it, with what git knows about it.
+    expect(r.list().items.map((i) => [i.path, i.top, i.branch, i.main, i.known, i.changes, i.chats.length])).toEqual([
+      [alias, alias, "main", true, true, 0, 0],
+      [made.path, made.path, "through-a-link", false, true, 1, 1],
+      [outside, outside, "by-hand", false, false, 0, 0],
+    ]);
+    expect(await r.wt<MergePreview>("mergePreview", made.path)).toMatchObject({ into: "main", target: alias, uncommitted: 1 });
+    expect(await r.wt<NameCheck>("check", "main")).toEqual({ ok: false, exists: true, problem: "main is the branch the project itself is on" });
+
+    // A worktrees folder inside the repository is inside it under either name.
+    await r.host.call("settings", { worktreesFolder: path.join(real, "trees") });
+    await expect(r.create("inside")).rejects.toThrow(/inside this repository/);
+    await r.host.call("settings", { worktreesFolder: path.join(alias, "trees") });
+    await expect(r.create("inside")).rejects.toThrow(/inside this repository/);
+    await r.host.call("settings", { worktreesFolder: folder });
+
+    // After a restart they are still the same two, and removing one finds git's record of it.
+    await r.host.open(alias);
+    await r.wt("refresh");
+    expect(r.list().items.map((i) => i.branch)).toEqual(["main", "through-a-link", "by-hand"]);
+    expect(await r.wt("remove", made.path, { keepBranch: false, force: true })).toEqual({ ok: true });
+    expect(fs.existsSync(made.path)).toBe(false);
+    expect(listed(real)).toHaveLength(2);
+    expect(branches(real)).toEqual(["by-hand", "main"]);
+    expect(r.host.app.sessionAt(made.path)).toBeUndefined();
   });
 });
 
@@ -1152,7 +1303,9 @@ describe("submodules", () => {
 });
 
 describe("calls from a window that cannot be trusted", () => {
-  it("every method answers or refuses whatever it is handed, and nothing outside the worktrees folder is touched", async () => {
+  // 325 calls, and each looks at the repository afresh before answering: some fifteen hundred git processes.
+  // A call that never answers is still caught, by name, after 8 seconds of its own.
+  it("every method answers or refuses whatever it is handed, and nothing outside the worktrees folder is touched", { timeout: MANY_PROCESSES }, async () => {
     const r = await rig();
     const made = await r.create("target");
     write(made.path, "wip.txt", "w\n");
