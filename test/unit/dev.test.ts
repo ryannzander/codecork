@@ -192,7 +192,7 @@ describe("DevServer", () => {
     await t.dev.start();
     expect(t.states.map((s) => s[0])).toEqual(["starting", "ready"]);
     expect(t.npm()).toHaveLength(1);
-    expect(t.npm()[0]).toContain(`--require "${hook}"`);
+    expect(t.npm()[0]).toContain(`--require "${hook.replace(/\\/g, "/")}"`);
   });
 
   it("starts once when asked twice at the same moment", async () => {

@@ -187,6 +187,12 @@ export class ClaudeProcess extends EventEmitter<Events> {
     // A CLI that could not be started has no process behind it, and for a moment (until its error is reported) Node
     // would still send the signal, to whatever number the empty handle holds: some other program, or this app's own group.
     if (this.child.pid === undefined) return;
+    if (process.platform === "win32") {
+      // The child here is the shell that launched the CLI; ending only the shell would leave the CLI running.
+      const killer = spawn("taskkill", ["/pid", String(this.child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
+      killer.once("error", () => this.child.kill());
+      return;
+    }
     this.child.kill();
   }
 

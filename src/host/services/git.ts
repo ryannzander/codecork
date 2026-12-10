@@ -1233,7 +1233,7 @@ export function gitService(app: App): Service {
 
 function claudeProblem(raw: string): string {
   const text = raw.trim();
-  if (/\bspawn\b.*\bENOENT\b|(^|: )(command )?not found\s*$|is not recognized as/im.test(text)) return "Claude Code CLI not found. Install it and run `claude` once to log in.";
+  if (/\bspawn\b.*\bENOENT\b|(^|: )(command )?not found\s*$|is not recognized as|cannot find the path specified/im.test(text)) return "Claude Code CLI not found. Install it and run `claude` once to log in.";
   if (/\b(log|logged) ?in\b|authenticat|unauthorized|\b401\b|OAuth/i.test(text)) return "Claude Code is not logged in. Run `claude` in a terminal and use /login.";
   if (/rate.?limit|usage limit|\b429\b/i.test(text)) return "Claude usage limit reached. Try again later, or write the message yourself.";
   return `Claude could not draft a message${text ? `: ${text.split("\n").pop()!.slice(0, 200)}` : ""}`;

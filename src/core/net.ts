@@ -11,6 +11,11 @@ export function listening(url: string, timeout = 400): Promise<boolean> {
       resolve(false);
       return;
     }
+    // Only a web address can be a dev server; "file:" and the like have no host to ask.
+    if (!/^(https?|wss?):$/.test(target.protocol) || !target.hostname) {
+      resolve(false);
+      return;
+    }
     // URL keeps the brackets around an IPv6 address; a socket wants it without them.
     const socket = net.connect({ host: target.hostname.replace(/^\[|\]$/g, ""), port: Number(target.port || (target.protocol === "https:" ? 443 : 80)) });
     const done = (ok: boolean): void => {

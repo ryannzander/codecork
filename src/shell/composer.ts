@@ -132,7 +132,15 @@ export function createComposer(opts: ComposerOptions): Composer {
   input.addEventListener("keydown", (e) => {
     if (e.isComposing) return;
     if (mentionKey(e)) return;
-    if (e.key === "Enter" && !e.shiftKey && !e.altKey) {
+    if (e.key === "Enter" && e.shiftKey && (e.metaKey || e.ctrlKey) && !e.altKey) {
+      // Hand the message to Claude Code in the cloud instead of running it here.
+      e.preventDefault();
+      const text = input.value.trim();
+      if (!text || !state.project) return;
+      input.value = "";
+      input.dispatchEvent(new Event("input"));
+      void import("./cloud").then((m) => m.startCloudSession(text));
+    } else if (e.key === "Enter" && !e.shiftKey && !e.altKey) {
       e.preventDefault();
       send();
     } else if (e.key === "Escape" && opts.busy() && !input.value) {

@@ -56,8 +56,8 @@ xattr -cr /Applications/CodeCork.app
 | **Changes** | Git status, diffs, stage, commit (with a drafted message), branches, push, pull, and a link to open a pull request |
 | **Terminal** | Real shells in tabs, in the project folder; they survive a window reload |
 | **Dev server log** | What the dev server printed, and a button to restart it |
-| **Voice** | Dictate into the message box. Speech is recognised on your computer; the first use downloads a small model |
-| **Cloud** | Hand a task to Claude Code in the cloud, see it in the sidebar, and pull it back into a local chat |
+| **Voice** | Dictate into the message box. Speech is recognised on your computer and never sent anywhere; the first use downloads the speech model |
+| **Cloud** | Hand a task to Claude Code in the cloud, keep a list of what you started in the sidebar, open one in the browser, or pull it back into a local chat |
 | **Updates** | The app checks GitHub for a newer release and installs it when you say so |
 
 ## Windows, tabs and keys
@@ -87,6 +87,8 @@ Everything is a tab: chats, the preview, files, diffs, terminals. Drag a tab ont
 | Sidebar | Mod+B |
 | Settings | Mod+, |
 | Allow / deny what the agent is asking | Mod+Shift+Y / Mod+Shift+U |
+| Dictate | Mod+Shift+D |
+| Send the message to the cloud instead | Mod+Shift+Enter |
 
 The shortcuts keep working while the preview or a terminal has the keyboard. The full list is in Settings.
 
@@ -122,6 +124,14 @@ npm run test:app
 ```
 
 `npm test` runs the engine, host and layout tests (unit, property and stress tests against a scripted stand-in for the Claude CLI). `test:ui` drives the interface in Chromium with Playwright. `test:app` starts the packaged desktop app and checks the window, the updater and a clean exit (on Linux it needs `xvfb`). `npm run test:e2e` runs select-to-edit against the real CLI and a real Next.js app.
+
+## Known limits
+
+- **macOS and Windows builds are made by CI and have not been run by a person yet.** The engine and host tests pass on all three systems; the interface, terminal, voice and updater were exercised on Linux only.
+- **Builds are not signed.** macOS will refuse to open the app until you clear the quarantine flag (see above), and on macOS the app cannot install updates by itself without a signature: it links to the release page instead. Windows shows a SmartScreen warning.
+- **Cloud sessions** are started through the Claude Code CLI. The sidebar lists sessions started from this app only, without live progress; open one in the browser to watch it. Continuing a session locally is one-way. On Windows this needs the native `claude.exe`, not the npm install.
+- **Voice** needs to download its model from huggingface.co once. If that is blocked on your network, dictation says so and nothing else is affected.
+- **Text you have typed in the editor but not yet saved** (about half a second with autosave on) is not visible to the agent.
 
 ## Releases
 

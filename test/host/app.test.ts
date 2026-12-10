@@ -103,7 +103,7 @@ describe("on the home screen", () => {
     fs.mkdirSync(path.join(HOME, "work"), { recursive: true });
     expect(await host.call("browse", "~")).toMatchObject({ path: HOME });
     expect(await host.call("browse", "~/work")).toMatchObject({ path: path.join(HOME, "work"), parent: HOME });
-    expect(await host.call("browse", "/")).toMatchObject({ path: "/", parent: null });
+    expect(await host.call("browse", "/")).toMatchObject({ path: path.parse(process.cwd()).root, parent: null });
     expect(await host.call("browse", path.join(dir, "missing"))).toEqual({ path: path.join(dir, "missing"), parent: dir, dirs: [], next: false });
     expect(await host.call("browse", path.join(dir, "file.txt"))).toMatchObject({ dirs: [] });
   });
@@ -262,7 +262,7 @@ describe("opening projects", () => {
     const gone = makeProject();
     await host.open(gone);
     await host.call("closeProject");
-    fs.rmSync(gone, { recursive: true });
+    fs.rmSync(gone, { recursive: true, maxRetries: 20, retryDelay: 100 });
     expect(host.state().projects).toEqual([]);
     expect(host.app.store.recents().map((p) => p.path)).toEqual([gone]);
     expect(await host.call("openProject", gone)).toEqual({ error: "That folder no longer exists" });
@@ -1062,7 +1062,7 @@ describe("starting from scratch", () => {
     // The overlay is injected into pages that pass through.
     expect(page).toMatch(/<script[^>]*>/);
     const npm = fs.readFileSync(path.join(project.path, ".npm-log"), "utf8");
-    expect(npm).toContain(`--require "${path.join(host.dist, "stamp", "preload.cjs")}"`);
+    expect(npm).toContain(`--require "${path.join(host.dist, "stamp", "preload.cjs").replace(/\\/g, "/")}"`);
 
     // restartPreview brings up a new server.
     const before = Number(fs.readFileSync(path.join(project.path, ".dev-pid"), "utf8"));
@@ -1129,7 +1129,7 @@ describe("shutting down and coming back", () => {
     expect(json(path.join(host.dataDir, "ui.json"))).toEqual({ layout: { split: 0.3 } });
 
     // Whatever was still on its way out when the app closed must not bring the data folder back.
-    fs.rmSync(host.dataDir, { recursive: true });
+    fs.rmSync(host.dataDir, { recursive: true, maxRetries: 20, retryDelay: 100 });
     await sleep(1000);
     expect(fs.existsSync(host.dataDir)).toBe(false);
     // Stopping again, or calling in afterwards, is harmless.
@@ -1202,7 +1202,7 @@ describe("shutting down and coming back", () => {
     const other = makeProject();
     await first.open(gone);
     await first.stop();
-    fs.rmSync(gone, { recursive: true });
+    fs.rmSync(gone, { recursive: true, maxRetries: 20, retryDelay: 100 });
 
     const second = await TestHost.start({ dataDir, keepSettings: true });
     await second.app.restore();

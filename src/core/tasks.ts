@@ -1042,9 +1042,9 @@ function int(v: unknown): number | undefined {
 /** Turns CLI failures into something a person can act on. */
 function claudeError(raw: string): string {
   const text = raw.trim();
-  // Only what a failed launch says: "spawn claude ENOENT", a shell's "command not found", cmd.exe's "is not recognized as".
+  // Only what a failed launch says: "spawn claude ENOENT", a shell's "command not found", cmd.exe's "is not recognized as" or "cannot find the path specified".
   // A crash that merely mentions a missing file or module is not a missing CLI.
-  if (/\bspawn\b.*\bENOENT\b|(^|: )(command )?not found\s*$|is not recognized as/im.test(text)) return "Claude Code CLI not found. Install it and run `claude` once to log in.";
+  if (/\bspawn\b.*\bENOENT\b|(^|: )(command )?not found\s*$|is not recognized as|cannot find the path specified/im.test(text)) return "Claude Code CLI not found. Install it and run `claude` once to log in.";
   if (/\b(log|logged) ?in\b|authenticat|unauthorized|\b401\b|OAuth/i.test(text)) return "Claude Code is not logged in. Run `claude` in a terminal and use /login.";
   if (/rate.?limit|usage limit|\b429\b/i.test(text)) return "Claude usage limit reached. Try again later.";
   return text.split("\n").pop()?.slice(0, 200) || "Claude stopped unexpectedly";

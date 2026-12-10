@@ -87,7 +87,7 @@ describe("thread reducer", () => {
 describe("scaffold", () => {
   let dir: string;
   beforeEach(() => (dir = fs.mkdtempSync(path.join(os.tmpdir(), "codecork-scaffold-"))));
-  afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+  afterEach(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }));
 
   it("names folders from the idea", () => {
     expect(slug("A habit tracker, with streaks!")).toBe("habit-tracker-with-streaks");
@@ -143,7 +143,7 @@ describe("chat turns", () => {
 
   afterEach(() => {
     tasks.dispose();
-    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   });
 
   it("streams text, edits through the tools and journals every step", async () => {

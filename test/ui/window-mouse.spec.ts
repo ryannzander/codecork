@@ -32,7 +32,14 @@ async function carry(app: AppPage, pane: string, to: { x: number; y: number }): 
   await mouse.move(to.x, to.y, { steps: 6 });
   // One more event at the same place, as a real hand would send.
   await mouse.move(to.x, to.y);
-  const s = await app.snap();
+  // The hint glides to its place; read it once it has stopped.
+  let s = await app.snap();
+  for (let same = 0, tries = 0; same < 2 && tries < 60; tries++) {
+    await app.page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
+    const next = await app.snap();
+    same = JSON.stringify(next.hint) === JSON.stringify(s.hint) ? same + 1 : 0;
+    s = next;
+  }
   expect(layoutProblems(s, { midDrag: true }), "the layout during the drag").toEqual([]);
   return s;
 }
@@ -112,9 +119,19 @@ test.describe("windows by mouse", () => {
     const chat = `chat:${await app.chatId()}`;
     await app.tab(chat).hover();
     await app.tab(chat).locator(".tab-x").click();
-    const s = await app.layout();
-    // Either the chat stays, or the window makes room for a fresh one: there is always somewhere to type.
-    expect(all(s).some((p) => p.startsWith("chat:")), `tabs: ${all(s).join(", ")}`).toBe(true);
+    await expect(app.page.locator(".toast", { hasText: "The last chat stays open" })).toBeVisible();
+    let s = await app.layout();
+    expect(all(s)).toContain(chat);
+    // The same by middle click and from the tab's menu: there is always somewhere to type.
+    await app.tab(chat).click({ button: "middle" });
+    await app.tab(chat).click({ button: "right" });
+    await app.page.locator(".menu .item", { hasText: /^Close$/ }).click();
+    s = await app.layout();
+    expect(all(s)).toContain(chat);
+    await app.tab("preview").click({ button: "middle" });
+    await expect(app.tab("preview")).toHaveCount(0);
+    s = await after(app);
+    expect(all(s)).toEqual([chat]);
   });
 
   test("a double click on the tab strip maximises the pane, and another restores it", async ({ app }) => {

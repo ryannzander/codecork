@@ -54,7 +54,7 @@ delete process.env.CODECORK_DEV;
 afterAll(async () => {
   // Children that were told to stop may still be on their way out and writing.
   await sleep(20);
-  for (const dir of made.splice(0)) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  for (const dir of made.splice(0)) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 
 /** No lone surrogate halves: what `String.prototype.isWellFormed` answers, without needing the es2024 lib. */

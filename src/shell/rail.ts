@@ -119,16 +119,25 @@ function chatMenu(id: string, title: string, at: HTMLElement | { x: number; y: n
 export async function deleteChat(id: string, title: string): Promise<void> {
   if (!(await confirm("Delete this chat?", `"${title}" and its history will be gone. Files it changed stay as they are.`))) return;
   const pane = `chat:${id}`;
+  let gone = false;
   if (dock.has(pane)) {
     // Keep a chat on screen: put a fresh one where this one was.
     const others = tree.panes(dock.layout).filter((p) => split(p).kind === "chat" && p !== pane);
     if (others.length === 0) {
-      const fresh = await app.newChat();
-      if (fresh && fresh.id !== id) dock.update((l) => tree.replace(l, pane, `chat:${fresh.id}`), { animate: false });
-    }
-    await dock.close(pane);
+      let fresh = await app.newChat();
+      if (fresh?.id === id) {
+        // An empty chat is handed back as the "new" one, so it has to go before a fresh one can be made.
+        await app.deleteChat(id);
+        gone = true;
+        fresh = await app.newChat();
+      }
+      if (fresh) {
+        const next = `chat:${fresh.id}`;
+        dock.update((l) => tree.replace(l, pane, next), { animate: false });
+      }
+    } else await dock.close(pane);
   }
-  await app.deleteChat(id);
+  if (!gone) await app.deleteChat(id);
   dropChat(id);
 }
 

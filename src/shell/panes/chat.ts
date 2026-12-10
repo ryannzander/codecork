@@ -9,7 +9,8 @@ import { toast } from "../menu";
 import type { PaneHandle, PaneKind, PaneView } from "../panes";
 import { app } from "../rpc";
 import { changed, chatChanged, getChat, loadChat, state } from "../store";
-import { openChat, openFile } from "../workspace";
+import * as tree from "../layout/tree";
+import { dock, openChat, openFile } from "../workspace";
 
 const VERB: Record<ToolKind, string> = { read: "Read", search: "Searched", edit: "Edited", create: "Created", open: "Opened", diff: "Compared", setup: "", run: "Ran", web: "Fetched", agent: "Delegated" };
 const ICON: Record<ToolKind, string> = {
@@ -508,6 +509,13 @@ export const chatPane: PaneKind = {
   title: (id) => getChat(id)?.title ?? state.chats.find((c) => c.id === id)?.title ?? "New chat",
   icon: icons.chat,
   create: (id, pane) => new ChatView(id, pane),
+  // The last chat stays however its tab is closed (button, middle click, menu): there is always somewhere to type.
+  canClose: (id) => {
+    const others = dock.layout.root ? tree.panes(dock.layout).filter((p) => p.startsWith("chat:") && p !== `chat:${id}`) : [];
+    if (others.length > 0) return true;
+    toast("The last chat stays open");
+    return false;
+  },
   menu: (id) => [
     { label: "Copy as Markdown", icon: icons.copy, run: () => void app.exportChat(id).then((md) => navigator.clipboard.writeText(md)).then(() => toast("Chat copied")) },
     { label: "Branch into a new chat", icon: icons.fork, run: () => void app.forkChat(id).then((c) => c && openChat(c.id, { side: true })) },
