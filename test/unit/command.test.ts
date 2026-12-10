@@ -2,13 +2,14 @@
  * How a Run setting's command line becomes a program and its arguments (never a shell string unless the line
  * itself is one), how that is launched on Windows, and how a running command's ports are found.
  */
+import { execFileSync, spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as http from "node:http";
 import * as net from "node:net";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import { parseCommand, start, whichWindows, windowsLaunch } from "../../src/core/command";
-import { httpStatus, listeningPorts, parseLsof, parseNetstat, parsePairs, parseProcNet, processTree, treeOf } from "../../src/core/ports";
+import { exitedUncollected, httpStatus, listeningPorts, parseExited, parseLsof, parseNetstat, parsePairs, parseProcNet, processTree, treeOf } from "../../src/core/ports";
 import { alive, tmp, waitFor, WINDOWS } from "../fixtures/harness";
 import { fc } from "../fixtures/prop";
 
@@ -123,10 +124,15 @@ describe("starting a command", () => {
   it.skipIf(WINDOWS)("puts the command in a process group of its own when asked", async () => {
     const child = start(parseCommand(`"${process.execPath}" -e "setInterval(()=>{},1000)"`), "", { cwd: tmp(), env: process.env, group: true });
     await new Promise((r) => child.once("spawn", r));
-    const stat = fs.readFileSync(`/proc/${child.pid}/stat`, "utf8");
-    // Field 5 is the process group: its own pid.
-    expect(Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[2])).toBe(child.pid);
-    process.kill(-child.pid!, "SIGKILL");
+    try {
+      // Asked of `ps`, which Linux, macOS and the BSDs all have (only Linux has /proc). The group is its own pid.
+      const group = execFileSync("ps", ["-o", "pgid=", "-p", String(child.pid)], { encoding: "utf8" });
+      expect(Number(group.trim())).toBe(child.pid);
+      // And this process is not in it: stopping the group does not stop the app.
+      expect(Number(execFileSync("ps", ["-o", "pgid=", "-p", String(process.pid)], { encoding: "utf8" }).trim())).not.toBe(child.pid);
+    } finally {
+      process.kill(-child.pid!, "SIGKILL");
+    }
     await waitFor(() => !alive(child.pid!), "the command to end");
   });
 });
@@ -208,6 +214,30 @@ describe("which ports a command is listening on", () => {
 
   it("reads what lsof prints on macOS", () => {
     expect(parseLsof("p4001\nf22\nn*:3000\nf23\nn127.0.0.1:5173\nn[::1]:5173\np4002\nnlocalhost:http\n").sort()).toEqual([3000, 5173]);
+  });
+
+  it("reads from ps which processes have exited and only wait to be collected", () => {
+    // macOS prints the state with its flags after it; Linux much the same.
+    expect(parseExited("  501 S\n  502 Z\n 7001 Z+\n  503 Ss\n  504 R+\n\n")).toEqual([502, 7001]);
+    expect(parseExited("")).toEqual([]);
+    expect(parseExited("PID STAT\nZ 12\n")).toEqual([]);
+  });
+
+  it.skipIf(WINDOWS)("asks the system about such a process: one that ended while its parent never looked", async () => {
+    // The shell starts a child that ends at once, then becomes `sleep`, which will never collect it.
+    const parent = spawn("sh", ["-c", "true & echo $!; exec sleep 30"], { stdio: ["ignore", "pipe", "ignore"] });
+    try {
+      let out = "";
+      parent.stdout.on("data", (d: Buffer) => (out += d.toString()));
+      const pid = Number(await waitFor(() => (/^\d+\n/.test(out) ? out.trim() : ""), "the child's number"));
+      // A signal still "reaches" it, which is why it has to be asked about.
+      await waitFor(async () => (await exitedUncollected([pid, parent.pid!, process.pid])).includes(pid), "the child to be reported as exited");
+      expect(await exitedUncollected([pid, parent.pid!, process.pid])).toEqual([pid]);
+      expect(() => process.kill(pid, 0)).not.toThrow();
+      expect(await exitedUncollected([])).toEqual([]);
+    } finally {
+      parent.kill("SIGKILL");
+    }
   });
 
   it("reads what netstat prints on Windows", () => {

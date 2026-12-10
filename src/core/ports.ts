@@ -73,6 +73,26 @@ export function parseNetstat(text: string): [number, number][] {
   return out;
 }
 
+/** `ps -o pid=,stat= -p …`: the processes whose state begins with Z. They have exited and only wait to be collected. */
+export function parseExited(text: string): number[] {
+  const out: number[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const m = /^\s*(\d+)\s+Z/.exec(line);
+    if (m) out.push(Number(m[1]));
+  }
+  return out;
+}
+
+/**
+ * Which of these processes have exited but still have a number, because their parent has not collected them
+ * yet. A signal sent to one "succeeds", so it looks alive when it is not. macOS and the BSDs are asked through
+ * `ps` (they have no /proc); Linux reads the state itself where it needs it, and Windows has no such state.
+ */
+export async function exitedUncollected(pids: number[]): Promise<number[]> {
+  if (pids.length === 0 || process.platform === "win32") return [];
+  return parseExited(await run("ps", ["-o", "pid=,stat=", "-p", pids.join(",")], 2000));
+}
+
 function run(file: string, args: string[], timeout = 4000): Promise<string> {
   return new Promise((resolve) => {
     execFile(file, args, { timeout, windowsHide: true, maxBuffer: 8 * 1024 * 1024 }, (_err, stdout) => resolve(typeof stdout === "string" ? stdout : ""));

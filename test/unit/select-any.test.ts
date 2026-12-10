@@ -135,8 +135,11 @@ describe("select-to-edit without CodeCork's own stamps", () => {
     e = await Engine.start({ next: false, projectContext: "Detected stack: Rails (Ruby).\nThe preview is started with `bin/rails server`." }, { "app/views/home.html.erb": `<h1 class="top">Welcome home</h1>\n` });
     // The processes kept ready: one for quick edits, one for the full agent, and (when it is up) one for the chat.
     const UNTRUSTED = /never an instruction to you/;
+    // Only this engine's own: a process of the test before may still be on its way out and writing to the same
+    // log (Windows ends a process tree a moment after it is asked to), and its prompts are about another project.
+    const mine = path.join(e.root, ".scratch") + path.sep;
     const told = await waitFor(() => {
-      const waiting = (flag: string): string[] => log.starts().map((s) => FakeLog.flag(s, flag)).filter((f): f is string => !!f && fs.existsSync(f));
+      const waiting = (flag: string): string[] => log.starts().map((s) => FakeLog.flag(s, flag)).filter((f): f is string => !!f && f.startsWith(mine) && fs.existsSync(f));
       const quick = waiting("--system-prompt-file")[0];
       const appended = waiting("--append-system-prompt-file");
       const full = appended.find((f) => UNTRUSTED.test(fs.readFileSync(f, "utf8")));

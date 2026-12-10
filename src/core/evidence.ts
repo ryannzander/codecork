@@ -46,30 +46,36 @@ const oneLine = (v: unknown, cap: number): string => clean(v, cap * 2).replace(/
 /** A component name as a framework would report it; anything else from the page is dropped. */
 const NAME = /^[A-Za-z_$][\w$.]{1,59}$/;
 
-function inside(root: string, full: string): boolean {
-  const rel = path.relative(root, full);
-  return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
+function inside(root: string, full: string, p: path.PlatformPath = path): boolean {
+  const rel = p.relative(root, full);
+  return rel !== "" && !rel.startsWith("..") && !p.isAbsolute(rel);
 }
 
 /**
- * Turns a file as a page reports it (an absolute path, a path relative to the dev server's folder, an address
- * on the dev server, a bundler's `webpack://` name) into a file of this project. Null when it is not one.
+ * The files of a project that a name reported by a page may mean, best reading first, each relative to the
+ * project with forward slashes. The name may be an absolute path (`/home/me/site/src/a.jsx`,
+ * `C:\site\src\a.jsx`, `C:/site/src/a.jsx`), a `file://` address, a path relative to the dev server's folder,
+ * an address on the dev server (`/src/a.jsx`, or Vite's `/@fs/C:/site/src/a.jsx` for a full path), or a
+ * bundler's `webpack://` name. Nothing is looked up on disk here; `p` is the path rules of the system the
+ * project is on, so that Windows names can be worked out (and tested) anywhere.
  */
-export function projectFile(raw: unknown, opts: EvidenceOptions): string | null {
-  if (typeof raw !== "string" || !raw || raw.length > 600 || raw.includes("\0")) return null;
+export function candidates(raw: string, roots: string[], base = "", p: path.PlatformPath = path): string[] {
   let s = raw.trim().replace(/\\/g, "/");
-  const tries: string[] = [];
   const scheme = /^([a-z][a-z0-9+.-]+):\/\//i.exec(s)?.[1]?.toLowerCase();
   if (scheme === "http" || scheme === "https") {
     try {
       s = decodeURIComponent(new URL(s).pathname);
     } catch {
-      return null;
+      return [];
     }
     // Vite serves files outside its root under /@fs/.
     if (s.startsWith("/@fs/")) s = s.slice(4);
   } else if (scheme === "file") {
-    s = decodeURIComponent(s.replace(/^file:\/\/(localhost)?/i, "")).replace(/^\/([a-z]:\/)/i, "$1");
+    try {
+      s = decodeURIComponent(s.replace(/^file:\/\/(localhost(?=\/))?/i, ""));
+    } catch {
+      return [];
+    }
   } else if (scheme) {
     // webpack://name/./src/a.tsx, webpack-internal:///(layer)/./app/page.tsx, turbopack:///[project]/app/page.tsx
     s = s.replace(/^[a-z][a-z0-9+.-]+:\/\/+/i, "");
@@ -78,26 +84,54 @@ export function projectFile(raw: unknown, opts: EvidenceOptions): string | null 
     s = s.replace(/^(\([^)]*\)|\[[^\]]*\])\//, "");
   }
   s = s.replace(/[?#].*$/, "");
-  if (!s) return null;
-  let root: string;
+  // In an address, a Windows path follows a slash: /C:/site/src/a.jsx (from file:///C:/… and /@fs/C:/…).
+  s = s.replace(/^\/+([a-z]:\/)/i, "$1");
+  if (!s) return [];
+  const tries: string[] = [];
+  const dir = base.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  if (/^([a-z]:)?\//i.test(s)) {
+    // A real path on this machine, or a path as the dev server serves it.
+    const full = p.resolve(s);
+    for (const r of new Set(roots)) if (inside(r, full, p)) tries.push(p.relative(r, full));
+    const served = s.replace(/^([a-z]:)?\/+/i, "");
+    tries.push(p.join(dir, served), served);
+  } else {
+    const rel = s.replace(/^(\.\/)+/, "");
+    tries.push(p.join(dir, rel), rel);
+  }
+  const out: string[] = [];
+  for (const t of tries) {
+    const rel = p.normalize(t).split(p.sep).join("/");
+    if (rel && rel !== "." && !rel.startsWith("..") && !p.isAbsolute(rel) && !/^[a-z]:/i.test(rel) && !out.includes(rel)) out.push(rel);
+  }
+  return out;
+}
+
+/** The project folder as the system may spell it: as given, with links followed, and (Windows) with short names written out. */
+function spellings(dir: string): string[] | null {
   try {
-    root = fs.realpathSync(opts.root);
+    const out = [fs.realpathSync(dir), path.resolve(dir)];
+    try {
+      out.push(fs.realpathSync.native(dir));
+    } catch {
+      /* the first two will do */
+    }
+    return out;
   } catch {
     return null;
   }
-  const base = (opts.base ?? "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
-  if (/^([a-z]:)?\//i.test(s)) {
-    // A real path on this machine, or a path as the dev server serves it.
-    for (const r of new Set([root, path.resolve(opts.root)])) if (inside(r, path.resolve(s))) tries.push(path.relative(r, path.resolve(s)));
-    const served = s.replace(/^([a-z]:)?\/+/i, "");
-    tries.push(path.join(base, served), served);
-  } else {
-    const rel = s.replace(/^(\.\/)+/, "");
-    tries.push(path.join(base, rel), rel);
-  }
-  for (const t of tries) {
-    const rel = path.normalize(t).split(path.sep).join("/");
-    if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) continue;
+}
+
+/**
+ * Turns a file as a page reports it (an absolute path, a path relative to the dev server's folder, an address
+ * on the dev server, a bundler's `webpack://` name) into a file of this project. Null when it is not one.
+ */
+export function projectFile(raw: unknown, opts: EvidenceOptions): string | null {
+  if (typeof raw !== "string" || !raw || raw.length > 600 || raw.includes("\0")) return null;
+  const roots = spellings(opts.root);
+  if (!roots) return null;
+  const root = roots[0]!;
+  for (const rel of candidates(raw, roots, opts.base ?? "")) {
     if (rel.split("/").some((part) => NOT_SOURCE.has(part)) || opts.offLimits(rel)) continue;
     try {
       const full = path.join(root, rel);

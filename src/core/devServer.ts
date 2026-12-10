@@ -14,7 +14,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { parseCommand, start as startCommand } from "./command";
 import { freePort, listening } from "./net";
-import { httpStatus, listeningPorts, processTree } from "./ports";
+import { exitedUncollected, httpStatus, listeningPorts, processTree } from "./ports";
 import { folderProbe } from "./probe";
 import { detect } from "./stacks";
 import { StaticServer } from "./static";
@@ -455,11 +455,20 @@ async function killTree(child: ChildProcess): Promise<void> {
     }
   };
   signal("SIGTERM");
+  // Exited, though the system still lists them. Linux says so in /proc (see `gone`); macOS and the BSDs have no
+  // /proc, so `ps` is asked there: now and then, and only while something still seems to be running.
+  const collected = new Set<number>();
+  let asked = Date.now();
   const settled = async (ms: number): Promise<boolean> => {
     const until = Date.now() + ms;
     for (;;) {
-      if ((child.exitCode !== null || child.signalCode !== null) && tree.every(gone)) return true;
+      const left = tree.filter((p) => !collected.has(p) && !gone(p));
+      if ((child.exitCode !== null || child.signalCode !== null) && left.length === 0) return true;
       if (Date.now() >= until) return false;
+      if (process.platform !== "linux" && left.length > 0 && Date.now() - asked >= 200) {
+        for (const p of await exitedUncollected(left)) collected.add(p);
+        asked = Date.now();
+      }
       await new Promise((r) => setTimeout(r, 25));
     }
   };

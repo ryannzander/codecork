@@ -6,7 +6,7 @@ import * as fs from "node:fs";
 import * as http from "node:http";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { contentType, LIVE_PATH, stampHtml, StaticServer } from "../../src/core/static";
+import { contentType, LIVE_PATH, snapshot, stampHtml, StaticServer, whatChanged, type Snapshot } from "../../src/core/static";
 import { parseStamp } from "../../src/stamp/transform";
 import { sleep, tmp, waitFor, WINDOWS } from "../fixtures/harness";
 import { fc } from "../fixtures/prop";
@@ -25,7 +25,7 @@ function site(files: Record<string, string | Buffer>): string {
   return root;
 }
 
-async function serve(root: string, opts: { stamp?: boolean; live?: boolean } = {}): Promise<StaticServer> {
+async function serve(root: string, opts: { stamp?: boolean; live?: boolean; watchLimit?: number; watcher?: boolean } = {}): Promise<StaticServer> {
   const server = new StaticServer({ root, ...opts });
   servers.push(server);
   await server.start();
@@ -161,6 +161,21 @@ describe("the static server", () => {
     expect((await raw(s.port, "/")).body).toBe(PAGE);
   });
 
+  /** Listens the way a page does. Resolves once the server has answered, with what it has sent since. */
+  async function listen(s: StaticServer): Promise<{ events: { type: string }[]; close(): void }> {
+    const events: { type: string }[] = [];
+    const req = await new Promise<http.ClientRequest>((resolve, reject) => {
+      const r = http.get({ host: "127.0.0.1", port: s.port, path: LIVE_PATH, headers: { host: `localhost:${s.port}` } }, (res) => {
+        expect(res.headers["content-type"]).toContain("text/event-stream");
+        res.on("data", (d: Buffer) => events.push(...d.toString().split("\n").filter((l) => l.startsWith("data: ")).map((l) => JSON.parse(l.slice(6)) as { type: string })));
+        // The first bytes ("retry") come once the server has added this listener.
+        res.once("data", () => resolve(r));
+      });
+      r.on("error", reject);
+    });
+    return { events, close: () => req.destroy() };
+  }
+
   it("tells open pages to reload when a file changes, and only to swap styles when it was a stylesheet", async () => {
     const root = site({ "index.html": PAGE, "style.css": "h1 { color: red }" });
     const s = await serve(root);
@@ -168,23 +183,151 @@ describe("the static server", () => {
     // The page carries the few lines that listen for changes, before </body>.
     expect(page).toContain(LIVE_PATH);
     expect(page.indexOf(LIVE_PATH)).toBeLessThan(page.indexOf("</body>"));
-    const events: string[] = [];
-    const req = http.get({ host: "127.0.0.1", port: s.port, path: LIVE_PATH, headers: { host: `localhost:${s.port}` } }, (res) => {
-      expect(res.headers["content-type"]).toContain("text/event-stream");
-      res.on("data", (d: Buffer) => events.push(...d.toString().split("\n").filter((l) => l.startsWith("data: ")).map((l) => l.slice(6))));
-    });
-    req.on("error", () => undefined);
-    await sleep(150);
-    fs.writeFileSync(path.join(root, "style.css"), "h1 { color: blue }");
+    // Through the system's own watcher, whatever it reports on this system.
+    const { events, close } = await listen(s);
+    fs.writeFileSync(path.join(root, "style.css"), "h1 { color: blue; }");
     await waitFor(() => events.length >= 1, "the stylesheet change", 5000);
-    expect(JSON.parse(events[0]!)).toEqual({ type: "css" });
-    await sleep(120);
-    fs.writeFileSync(path.join(root, "index.html"), PAGE.replace("Hello", "Hi"));
-    await waitFor(() => events.length >= 2, "the page change", 5000);
-    expect(JSON.parse(events[events.length - 1]!)).toEqual({ type: "reload" });
+    expect(events[0]).toEqual({ type: "css" });
+    fs.writeFileSync(path.join(root, "index.html"), PAGE.replace("Hello", "Hi there"));
+    await waitFor(() => events.some((e) => e.type === "reload"), "the page change", 5000);
+    // A system may report one save in two parts; nothing but the stylesheet had changed until the page did.
+    expect(events.slice(0, events.findIndex((e) => e.type === "reload")).every((e) => e.type === "css")).toBe(true);
     // The changed page is what is served next: nothing is cached on the way.
-    expect((await raw(s.port, "/")).body).toContain("Hi</h1>");
-    req.destroy();
+    expect((await raw(s.port, "/")).body).toContain("Hi there</h1>");
+    close();
+  });
+
+  it("reads what changed from the files, not from what a watcher says", async () => {
+    const root = site({ "index.html": PAGE, "style.css": "h1 { color: red }", "css/extra.css": "p { margin: 0 }", "notes.txt": "one", ".git/index": "x", "node_modules/lib/a.js": "x" });
+    const s = await serve(root);
+    const write = (rel: string, body: string): void => {
+      fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+      fs.writeFileSync(path.join(root, rel), body);
+    };
+    // Nothing has changed since the server started, whatever anybody reports.
+    expect(s.look()).toBeNull();
+    expect(s.look(true)).toBeNull();
+    // A stylesheet, in any folder: styles only.
+    write("style.css", "h1 { color: blue; }");
+    expect(s.look()).toBe("css");
+    expect(s.look()).toBeNull();
+    write("css/extra.css", "p { margin: 0 auto }");
+    write("style.css", "h1 { color: green; }");
+    expect(s.look()).toBe("css");
+    // A page, a script, any other file, or a stylesheet together with one: reload.
+    write("index.html", PAGE.replace("Hello", "Hello again"));
+    expect(s.look()).toBe("reload");
+    write("style.css", "h1 { color: black; }");
+    write("notes.txt", "one and two");
+    expect(s.look()).toBe("reload");
+    // New files and deleted ones count as what they are.
+    write("print.css", "@media print { p { color: #000 } }");
+    expect(s.look()).toBe("css");
+    fs.rmSync(path.join(root, "print.css"));
+    expect(s.look()).toBe("css");
+    write("about/index.html", "<p>About</p>");
+    expect(s.look()).toBe("reload");
+    fs.rmSync(path.join(root, "notes.txt"));
+    expect(s.look()).toBe("reload");
+    // An editor that saves by writing beside the file and renaming over it.
+    write("style.css.tmp-123", "h1 { color: teal; }");
+    fs.renameSync(path.join(root, "style.css.tmp-123"), path.join(root, "style.css"));
+    expect(s.look()).toBe("css");
+    // Dot folders and installed packages are not the page's business.
+    write(".git/index", "changed");
+    write(".cache/x.html", "<p>x</p>");
+    write("node_modules/lib/a.js", "changed");
+    expect(s.look(true)).toBeNull();
+
+    // What macOS has been seen to report for a saved stylesheet: no name, the folder, another file, an event
+    // from before the watch began. Open pages are told "css" all the same.
+    const { events, close } = await listen(s);
+    write("style.css", "h1 { color: navy; margin: 0 }");
+    s.heard(null);
+    s.heard("");
+    s.heard("index.html");
+    s.heard(Buffer.from("css"));
+    s.heard(path.basename(root));
+    await waitFor(() => events.length >= 1, "the stylesheet change");
+    expect(events[0]).toEqual({ type: "css" });
+    close();
+  });
+
+  it("looks at a file's contents when its times cannot tell two saves apart", () => {
+    const root = site({ "index.html": PAGE, "style.css": "h1 { color: red }", "old.css": "p { color: red }", ".env": "SECRET=1", "node_modules/x/x.css": "x", "deep/er/page.html": "<p>x</p>" });
+    const hourAgo = new Date(Date.now() - 3_600_000);
+    fs.utimesSync(path.join(root, "old.css"), hourAgo, hourAgo);
+    const first = snapshot(root);
+    expect([...first.files.keys()].sort()).toEqual(["deep/er/page.html", "index.html", "old.css", "style.css"]);
+    expect(first.whole).toBe(true);
+    // Just saved: read as well. Long unchanged: its size and times are enough.
+    expect(first.files.get("style.css")!.hash).toBeTypeOf("string");
+    expect(first.files.get("old.css")!.hash).toBeUndefined();
+    expect(whatChanged(first, snapshot(root))).toBeNull();
+
+    // On a disk that keeps times to the second or two, a second save of the same length looks the same from outside.
+    const same = { stat: "17:1700000000000:1700000000000:42" };
+    const before: Snapshot = { files: new Map([["style.css", { ...same, hash: "red" }], ["index.html", { stat: "9:1:1:7" }]]), whole: true };
+    const after = (css: { stat: string; hash?: string }): Snapshot => ({ files: new Map([["style.css", css], ["index.html", { stat: "9:1:1:7" }]]), whole: true });
+    expect(whatChanged(before, after({ ...same, hash: "tan" }))).toBe("css");
+    expect(whatChanged(before, after({ ...same, hash: "red" }))).toBeNull();
+    // Later the file is no longer new and is not read again: that alone is not a change.
+    expect(whatChanged(before, after(same))).toBeNull();
+    expect(whatChanged(after(same), before)).toBeNull();
+    expect(whatChanged(before, after({ stat: "18:1700000002000:1700000002000:42" }))).toBe("css");
+    expect(whatChanged(before, { files: new Map([["style.css", { ...same, hash: "red" }]]), whole: true })).toBe("reload");
+
+    // A folder with more files than are looked at says so, and a report about it is then believed.
+    const many = snapshot(root, 2);
+    expect(many.whole).toBe(false);
+    expect(many.files.size).toBe(2);
+  });
+
+  it("in a folder too large to look through, takes a watcher's word that something changed", async () => {
+    const files: Record<string, string> = { "index.html": PAGE };
+    for (let i = 0; i < 40; i++) files[`pages/p${String(i).padStart(2, "0")}.html`] = `<p>${i}</p>`;
+    const root = site(files);
+    // The system's watcher is left out, so that the only reports are the ones made here.
+    const s = await serve(root, { watchLimit: 10, watcher: false });
+    // Nothing among the files looked at has changed. Without a report that is all there is to say (a look on a
+    // timer must not reload the page for ever); with one, the change may be in a file that was not looked at.
+    expect(s.look()).toBeNull();
+    expect(s.look(true)).toBe("reload");
+    // A report still waiting when the next look comes counts just the same, and only once.
+    s.heard("pages/p39.html");
+    expect(s.look()).toBe("reload");
+    expect(s.look()).toBeNull();
+    // A report about a dot folder or installed packages is not one.
+    s.heard(".git/index");
+    s.heard(`node_modules${path.sep}lib${path.sep}a.js`);
+    expect(s.look()).toBeNull();
+    // The same folder looked through in full: a report with nothing behind it is not passed on.
+    const whole = await serve(root, { watcher: false });
+    whole.heard("index.html");
+    expect(whole.look()).toBeNull();
+    expect(whole.look(true)).toBeNull();
+  });
+
+  it("notices changes without any watcher: where the system has none to give, or its watcher says nothing", async () => {
+    const root = site({ "index.html": PAGE, "style.css": "h1 { color: red }" });
+    const s = await serve(root, { watcher: false });
+    const { events, close } = await listen(s);
+    fs.writeFileSync(path.join(root, "style.css"), "h1 { color: blue; }");
+    await waitFor(() => events.length >= 1, "the stylesheet change", 5000);
+    expect(events).toEqual([{ type: "css" }]);
+    fs.writeFileSync(path.join(root, "index.html"), PAGE.replace("Hello", "Hi there"));
+    await waitFor(() => events.length >= 2, "the page change", 5000);
+    expect(events).toEqual([{ type: "css" }, { type: "reload" }]);
+    // What changed while nobody was listening is not news to a page that has only just loaded.
+    close();
+    await waitFor(() => s.listeners === 0, "the page to stop listening");
+    fs.writeFileSync(path.join(root, "index.html"), PAGE.replace("Hello", "Hi again, everyone"));
+    const next = await listen(s);
+    expect(s.look()).toBeNull();
+    fs.writeFileSync(path.join(root, "style.css"), "h1 { color: green; margin: 0 }");
+    await waitFor(() => next.events.length >= 1, "the next stylesheet change", 5000);
+    expect(next.events).toEqual([{ type: "css" }]);
+    next.close();
   });
 
   it("stops cleanly with pages still listening, and can be stopped twice", async () => {
