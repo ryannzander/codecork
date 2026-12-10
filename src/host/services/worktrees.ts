@@ -959,6 +959,13 @@ export function worktreesService(app: App): Service {
         // This is the one place a folder is trusted without asking: we made it, just now, at a path of our own choosing.
         app.store.touch(dir);
         app.store.patch(dir, { worktree: { parent: fam.root, top, branch, ...(baseName ? { base: baseName } : {}), made: true, createdAt: Date.now() } });
+        // The same repository on another branch: what the user approved for the preview there holds here too, so a
+        // new worktree does not ask again. Its packages are not installed yet, whatever the project's were.
+        const approved = app.store.project(fam.root)?.run;
+        if (approved) {
+          const { installed: _installed, ...run } = approved;
+          app.store.patch(dir, { run });
+        }
         app.log(`worktree for ${branch} at ${top}`);
         // The chat for the first message is there before the folder comes to the front, so a window's first look
         // at the worktree already shows it (and does not make an empty chat of its own beside it).

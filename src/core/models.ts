@@ -101,7 +101,7 @@ export type Permission = "ask" | "auto" | "full" | "plan";
 export const PERMISSIONS: Permission[] = ["ask", "auto", "full", "plan"];
 export const PERMISSION_LABEL: Record<Permission, string> = { ask: "Ask first", auto: "Auto", full: "Full access", plan: "Plan only" };
 export const PERMISSION_HINT: Record<Permission, string> = {
-  ask: "Edits files freely. Asks before running any command",
+  ask: "Edits files freely. Asks before running commands that change anything",
   auto: "Runs commands itself. Asks before risky ones",
   full: "Never asks. Use in projects you can restore",
   plan: "Reads and proposes a plan. Changes nothing",

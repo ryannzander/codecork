@@ -48,6 +48,8 @@ test.describe("the file viewer keeps your place", () => {
     await app.tab("file:lib/other.ts").click();
     await scroller(app, "lib/other.ts").evaluate((el) => el.scrollTo(0, 1500));
     await app.press("mod+j");
+    // The terminal arrives a moment after its shortcut and takes the keyboard when it does: let it, then go back.
+    await expect(app.page.locator('.dock .tab[data-pane^="term:"]')).toHaveCount(1);
     await app.tab("file:lib/long.ts").click();
     await expect.poll(() => firstLine(app, "lib/long.ts")).toBe(where);
 
@@ -67,7 +69,9 @@ test.describe("the file viewer keeps your place", () => {
     await expect(scroller(app, "lib/long.ts")).toBeVisible();
     await expect.poll(() => firstLine(app, "lib/long.ts")).toBe(where);
 
-    // A reload of the window: the tab comes back where it was.
+    // A reload of the window: the tab comes back where it was. (As in the layout tests, the pause lets the last
+    // change be saved: a reload sooner than a person can manage races the request that carries it.)
+    await app.page.waitForTimeout(300);
     await app.reload();
     await app.tab("file:lib/long.ts").click();
     await expect(scroller(app, "lib/long.ts")).toBeVisible();

@@ -13,6 +13,7 @@ import { hint, register } from "./commands";
 import { ago, h, iconBtn } from "./dom";
 import { icons } from "./icons";
 import { menu, toast, type MenuItem } from "./menu";
+import { createPullRequest as openPrDialog, prs } from "./pr";
 import { app, on, service } from "./rpc";
 import { changed, state } from "./store";
 import { dock, openChat } from "./workspace";
@@ -107,7 +108,16 @@ export function removeWorktree(item: WorktreeInfo, keepBranch: boolean): void {
  * Pushes the worktree's branch and opens the page where a pull request for it is created. This is the whole
  * of "Create pull request" here: a fuller pull-request flow can take this function's place.
  */
-export async function createPullRequest(item: Pick<WorktreeInfo, "path" | "branch">): Promise<void> {
+export async function createPullRequest(item: Pick<WorktreeInfo, "path" | "branch" | "current">): Promise<void> {
+  // The worktree in front on a GitHub repository gets the full dialog (title, description, base, draft).
+  // Anything else (another worktree, another host, no gh) is pushed and handed to the browser.
+  if (item.current) {
+    const context = await prs.context().catch(() => undefined);
+    if (context?.ok) {
+      openPrDialog();
+      return;
+    }
+  }
   toast(`Pushing ${item.branch ?? "the branch"}…`);
   try {
     const r = await worktrees.pullRequest(item.path);

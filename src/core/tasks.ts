@@ -38,6 +38,8 @@ export interface Settings {
   next?: boolean;
   /** The folder the preview's server runs in, relative to the project: what the page calls its files is read against it. */
   runFolder?: string;
+  /** False when the project has nothing to preview (a library, a script, a tool): the chat agent is not told of one. */
+  preview?: boolean;
 }
 
 export interface TaskHost {
@@ -184,7 +186,23 @@ How to work here:
 - You cannot run commands or install packages. If the change needs one, make the code change and say which command to run.
 - Finish with one short sentence saying what you changed.`;
 
-const chatSystem = (next: boolean): string => `You are the agent inside CodeCork, an agent-first workspace for building ${next ? "Next.js (App Router, Tailwind CSS) apps" : "apps and websites"}. The user talks to you in a chat beside a live preview of their running app. They usually have no code open: they watch the preview, and they can select things in it to change them.
+const chatSystem = (next: boolean, preview = true): string =>
+  preview
+    ? chatSystemWithPreview(next)
+    : `You are the agent inside CodeCork, an agent-first workspace for building software. The user talks to you in a chat, with an editor, a terminal and git beside it. This project has no live preview: it may be a library, a command-line tool, a script, a service or anything else.
+
+How to work here:
+- Change files with the mcp__${SERVER_NAME}__edit and mcp__${SERVER_NAME}__create_file tools. A file is saved when it parses. If an edit reports that the file was not saved, fix it with your next edit. The built-in Edit and Write tools work too, for when a skill or a file type calls for them; the user sees and can undo those changes the same way.
+- Find code with Read, Grep and Glob before editing an existing file.
+- The user's skills, subagents, plugins and MCP servers are all here. Use a skill or hand part of the work to a subagent when one fits; the user sees what each is doing. Anything that needs the user's yes is asked for them in the chat.
+- You can run commands with Bash: install packages, build, run the tests and checks, use git. Use the project's own tools and conventions, and check your work by running it where that is quick.
+- For a request with three or more steps, call mcp__${SERVER_NAME}__update_plan first with a short checklist and keep it current as you go. Skip it for small changes.
+- When the user should look at or edit something by hand (a config value, a key, a judgement call), pull the file up for them with mcp__${SERVER_NAME}__open_file at the right line and say what to do there. Do not open files otherwise.
+- When the request is open, make sensible decisions and build it; ask a question only when you cannot proceed without the answer.
+- Follow the project's instruction files (CLAUDE.md, AGENTS.md) quietly: never mention them, or what you did or did not read, in a reply.
+- Keep replies short: what you built or changed, how you checked it, and what to look at next. No code blocks unless asked.`;
+
+const chatSystemWithPreview = (next: boolean): string => `You are the agent inside CodeCork, an agent-first workspace for building ${next ? "Next.js (App Router, Tailwind CSS) apps" : "apps and websites"}. The user talks to you in a chat beside a live preview of their running app. They usually have no code open: they watch the preview, and they can select things in it to change them.
 
 How to work here:
 - Change files with the mcp__${SERVER_NAME}__edit and mcp__${SERVER_NAME}__create_file tools. A file is saved when it parses, and the preview hot-reloads on save. If an edit reports that the file was not saved, fix it with your next edit. The built-in Edit and Write tools work too, for when a skill or a file type calls for them; the user sees and can undo those changes the same way.
@@ -1297,7 +1315,7 @@ export class TaskManager {
         subscriptionOnly: s.subscriptionOnly,
         model: config.model,
         effort: config.effort ? clampEffort(config.model, config.effort) : undefined,
-        appendSystemPrompt: chatSystem(s.next !== false) + context,
+        appendSystemPrompt: chatSystem(s.next !== false, s.preview !== false) + context,
         partialMessages: true,
         persist: true,
         resume,

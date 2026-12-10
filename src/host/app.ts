@@ -139,6 +139,8 @@ export class App {
   private readonly made = new Set<string>();
   /** What each open project is (its stack, how its preview runs), as the agent is told. */
   private readonly notes = new Map<string, string>();
+  /** Per project folder: false when it has nothing to preview. Kept beside the notes, which are read as early. */
+  private readonly shows = new Map<string, boolean>();
   readonly log: (line: string) => void;
   /**
    * What services hook into:
@@ -359,6 +361,8 @@ export class App {
       projectContext: this.contextFor(dir),
       next,
       runFolder: this.sessions.get(dir)?.run?.info.config?.cwd,
+      // False for a project with nothing to show. One still waiting for its first look has a preview coming.
+      preview: this.shows.get(dir) !== false,
     };
   }
 
@@ -452,6 +456,7 @@ export class App {
     if (made && run.info.status === "ok" && run.info.config && !this.store.project(dir)?.run) this.store.patch(dir, { run: { ...run.info.config, auto: true } });
     session.run = run;
     this.notes.set(dir, run.note);
+    this.shows.set(dir, run.info.status !== "none");
     session.dev = undefined;
     session.stamped = null;
     session.externalUp = false;

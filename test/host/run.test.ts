@@ -399,6 +399,8 @@ describe("a project with nothing to show", () => {
     expect(told).toContain("do not assume another framework");
     expect(told).toContain("This project has no live preview");
     expect(told).not.toMatch(/Next\.js|Tailwind/);
+    // Nor is it told of a preview and a dev server that are not there.
+    expect(told).not.toMatch(/beside a live preview|dev server is already running|hot-reloads/);
     // Nothing was pushed to the window as a failure of the preview.
     expect((host.pushes("preview", "state") as { state: string }[]).map((s) => s.state)).not.toContain("failed");
 
