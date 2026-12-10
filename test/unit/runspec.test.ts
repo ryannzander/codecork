@@ -13,16 +13,20 @@ import { announcedUrls, DevServer, type DevState, type RunSpec } from "../../src
 import { freePort, listening } from "../../src/core/net";
 import { alive, makeProject, sleep, tmp, waitFor, WINDOWS } from "../fixtures/harness";
 
-/** A web server. Port: the first argument, else MY_PORT, else PORT; "0" lets the system choose. Writes its pid and port. */
+/**
+ * A web server. Port: the first argument, else MY_PORT, else PORT; "0" lets the system choose. Writes its pid and port:
+ * the pid before it listens, so that it is there by the time the port answers; the port once it is known, which is
+ * a moment after the port first answers (`read` below waits for it).
+ */
 const SERVER = `
 const http = require("http");
 const fs = require("fs");
 const want = process.argv[2] ?? process.env.MY_PORT ?? process.env.PORT;
 const name = process.argv[3] ?? "server";
 const server = http.createServer((req, res) => res.end("hello from " + name + " in " + process.cwd()));
+fs.writeFileSync(name + ".pid", String(process.pid));
 server.listen(Number(want), "127.0.0.1", () => {
   const port = server.address().port;
-  fs.writeFileSync(name + ".pid", String(process.pid));
   fs.writeFileSync(name + ".port", String(port));
   if (process.env.SAY === "url") console.log("  Local:   http://localhost:" + port + "/");
   if (process.env.SAY === "port") console.log("Server listening on port " + port);
@@ -60,15 +64,25 @@ describe("DevServer with a Run setting", () => {
     dev.on("log", (text) => logs.push(text));
     dev.on("installed", (command) => installed.push(command));
     servers.push(dev);
-    const read = (name: string): number => Number(fs.readFileSync(path.join(root, name), "utf8"));
-    return { root, dev, states, logs, lines, installed, read };
+    /** The number in a file the command writes; 0 while it is not there, or is there with nothing in it yet. */
+    const peek = (name: string): number => {
+      try {
+        return Number(fs.readFileSync(path.join(root, name), "utf8"));
+      } catch {
+        return 0;
+      }
+    };
+    // "Ready" says that the port answers, not that the command has finished writing its notes: those are waited for.
+    // (Read too soon, an empty file is the number 0, and as a pid that is this very process.)
+    const read = (name: string): Promise<number> => waitFor(() => peek(name), `${name} to be written`);
+    return { root, dev, states, logs, lines, installed, read, peek };
   };
 
   it("runs any command line, offers it a port as $PORT, and is ready when that port answers", async () => {
     const t = make({ command: "node server.js $PORT" });
     await t.dev.start();
     expect(t.states.map((s) => s[0])).toEqual(["starting", "ready"]);
-    expect(t.dev.url).toBe(`http://localhost:${t.read("server.port")}`);
+    expect(t.dev.url).toBe(`http://localhost:${await t.read("server.port")}`);
     expect(await (await fetch(t.dev.url)).text()).toContain("hello from server");
     expect(t.lines.join("\n")).toContain("dev: node server.js $PORT in");
   });
@@ -76,12 +90,12 @@ describe("DevServer with a Run setting", () => {
   it("offers the port in PORT too, and in any variable the setting names", async () => {
     const t = make({ command: "node server.js" });
     await t.dev.start();
-    expect(t.dev.url).toBe(`http://localhost:${t.read("server.port")}`);
+    expect(t.dev.url).toBe(`http://localhost:${await t.read("server.port")}`);
 
     const u = make({ command: "node server.js", env: { MY_PORT: "$PORT", PORT: "1" } });
     await u.dev.start();
     expect(u.dev.state).toBe("ready");
-    expect(u.dev.url).toBe(`http://localhost:${u.read("server.port")}`);
+    expect(u.dev.url).toBe(`http://localhost:${await u.read("server.port")}`);
   });
 
   it("runs in the folder the setting names, with arguments that have spaces kept whole", async () => {
@@ -97,14 +111,14 @@ describe("DevServer with a Run setting", () => {
     const t = make({ command: "node server.js 0", env: { SAY: "url" } });
     await t.dev.start();
     expect(t.dev.state).toBe("ready");
-    expect(t.dev.url).toBe(`http://localhost:${t.read("server.port")}`);
+    expect(t.dev.url).toBe(`http://localhost:${await t.read("server.port")}`);
     // Said only when it is not the port that was offered: now and then the system hands the server that very one.
     const offered = /, offered (\S+)/.exec(t.lines.join("\n"))?.[1];
     if (offered !== t.dev.url) expect(t.lines.join("\n")).toContain(`dev: answering on ${t.dev.url}`);
 
     const u = make({ command: "node server.js 0", env: { SAY: "port" } });
     await u.dev.start();
-    expect(u.dev.url).toBe(`http://localhost:${u.read("server.port")}`);
+    expect(u.dev.url).toBe(`http://localhost:${await u.read("server.port")}`);
   });
 
   it("picks the server's own address when it printed someone else's as well", async () => {
@@ -116,7 +130,7 @@ describe("DevServer with a Run setting", () => {
     const t = make({ command: "node server.js 0", env: { SAY: "both", API: String(apiPort) } });
     await t.dev.start();
     expect(t.dev.state).toBe("ready");
-    expect(t.dev.url).toBe(`http://localhost:${t.read("server.port")}`);
+    expect(t.dev.url).toBe(`http://localhost:${await t.read("server.port")}`);
     expect(t.dev.url).not.toBe(`http://localhost:${apiPort}`);
   });
 
@@ -124,15 +138,15 @@ describe("DevServer with a Run setting", () => {
     const t = make({ command: "node server.js 0" });
     await t.dev.start();
     expect(t.dev.state).toBe("ready");
-    expect(t.dev.url).toBe(`http://localhost:${t.read("server.port")}`);
+    expect(t.dev.url).toBe(`http://localhost:${await t.read("server.port")}`);
   });
 
   it("finds a silent server started by a child of the command, and stops both", async () => {
     const t = make({ command: "node parent.js" });
     await t.dev.start();
     expect(t.dev.state).toBe("ready");
-    expect(t.dev.url).toBe(`http://localhost:${t.read("inner.port")}`);
-    const [parent, inner] = [t.read("parent.pid"), t.read("inner.pid")];
+    expect(t.dev.url).toBe(`http://localhost:${await t.read("inner.port")}`);
+    const [parent, inner] = [await t.read("parent.pid"), await t.read("inner.pid")];
     expect(alive(parent) && alive(inner)).toBe(true);
     await t.dev.stop();
     await waitFor(() => !alive(parent) && !alive(inner), "the command and its child to exit");
@@ -143,7 +157,7 @@ describe("DevServer with a Run setting", () => {
     const t = make({ command: "node parent.js", env: { DETACH: "1" } });
     await t.dev.start();
     expect(t.dev.state).toBe("ready");
-    const [parent, inner] = [t.read("parent.pid"), t.read("inner.pid")];
+    const [parent, inner] = [await t.read("parent.pid"), await t.read("inner.pid")];
     await t.dev.stop();
     await waitFor(() => !alive(parent) && !alive(inner), "the command and its detached child to exit");
   });
@@ -151,7 +165,7 @@ describe("DevServer with a Run setting", () => {
   it("does not let a server that ignores the request to stop outlive it", async () => {
     const t = make({ command: "node server.js $PORT", env: { STUBBORN: "1" } });
     await t.dev.start();
-    const pid = t.read("server.pid");
+    const pid = await t.read("server.pid");
     const began = Date.now();
     await t.dev.stop();
     expect(alive(pid)).toBe(false);
@@ -170,7 +184,7 @@ describe("DevServer with a Run setting", () => {
     await u.dev.start();
     await waitFor(() => u.dev.state === "failed", "the exit to be noticed");
     expect(u.dev.detail).toContain("finished without starting a server");
-    const inner = await waitFor(() => fs.existsSync(path.join(u.root, "inner.pid")) && u.read("inner.pid"), "the background server");
+    const inner = await u.read("inner.pid");
     if (!WINDOWS) await waitFor(() => !alive(inner), "the background server to be stopped");
   });
 
@@ -295,12 +309,9 @@ describe("DevServer with a Run setting", () => {
     const seen = new Set<number>();
     const note = (): void => {
       for (const name of ["parent.pid", "inner.pid"]) {
-        try {
-          const pid = t.read(name);
-          if (pid) seen.add(pid);
-        } catch {
-          /* not written yet */
-        }
+        // Whatever is there at this moment: 0 when nothing has been written yet.
+        const pid = t.peek(name);
+        if (pid) seen.add(pid);
       }
     };
     for (let i = 0; i < 5; i++) {
