@@ -47,6 +47,23 @@ test.describe("a folder never opened before", () => {
   });
 });
 
+test.describe("the folder picker", () => {
+  test("a path typed straight away is not replaced when the first listing arrives", async ({ app }) => {
+    const page = app.page;
+    const typed = "/somewhere/typed/at/once";
+    for (let i = 0; i < 8; i++) {
+      await app.press("mod+o");
+      const input = page.getByRole("dialog", { name: "Open a folder" }).locator("input");
+      // No waiting for the listing: the point is to be ahead of it.
+      await input.fill(typed);
+      await expect(page.locator(".folder-list .row, .folder-list .empty").first()).toBeVisible();
+      await expect(input).toHaveValue(typed);
+      await page.keyboard.press("Escape");
+      await expect(input).toHaveCount(0);
+    }
+  });
+});
+
 test.describe("the chat list without a mouse", () => {
   test("F2 renames the chat in the row, Shift+F10 opens its menu, Delete asks before deleting", async ({ app }) => {
     const page = app.page;

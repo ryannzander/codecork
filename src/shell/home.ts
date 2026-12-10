@@ -49,13 +49,20 @@ function folderDialog(): Promise<string | null> {
       backdrop.remove();
       resolve(value);
     };
+    let asked = 0;
     const load = async (dir?: string): Promise<void> => {
+      const mine = ++asked;
+      const typed = pathInput.value;
+      let listing: DirListing;
       try {
-        here = await app.browse(dir);
+        listing = await app.browse(dir);
       } catch {
         return;
       }
-      pathInput.value = here.path;
+      // A listing that arrives late must not replace a newer one, or what was typed while it was on its way.
+      if (mine !== asked) return;
+      here = listing;
+      if (pathInput.value === typed) pathInput.value = here.path;
       list.replaceChildren(
         ...(here.parent ? [h("button", { type: "button", class: "row", onclick: () => void load(here!.parent!) }, h("i", { class: "ic", html: icons.back }), h("span", { class: "name" }, ".."))] : []),
         ...here.dirs.map((name) => h("button", { type: "button", class: "row", onclick: () => void load(`${here!.path}/${name}`) }, h("i", { class: "ic", html: icons.folder }), h("span", { class: "name" }, name))),
