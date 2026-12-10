@@ -28,7 +28,7 @@ npm run dev
 npm run dist
 ```
 
-The result lands in `release/`. Every push also builds all three platforms on GitHub Actions (the **Build** workflow); the installers are attached to each run as artifacts.
+The result lands in `release/`. Every push also builds all three platforms on GitHub Actions (the **Build** workflow); the installers are attached to each run as artifacts. For a Mac, `Mac-AppleSilicon` or `Mac-Intel` holds just the one installer; `CodeCork-macOS` holds everything the updater needs as well.
 
 The builds are not signed with a Developer ID yet. On macOS, open the app the first time with right-click → **Open**; if macOS says the app is damaged, clear the download flag:
 

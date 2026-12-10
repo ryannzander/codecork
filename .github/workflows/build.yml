@@ -90,6 +90,25 @@ jobs:
             release/*.blockmap
             release/latest*.yml
 
+      # The same two Mac installers on their own, so trying the app is one ~120 MB download, not all four files.
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'macOS'
+        with:
+          name: Mac-AppleSilicon
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+          path: release/*-mac-arm64.dmg
+
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'macOS'
+        with:
+          name: Mac-Intel
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+          path: release/*-mac-x64.dmg
+
   # The interface, in a real browser against a real server with a stand-in for the Claude CLI.
   # Its own job: a failure here is reported, and the installers above are still built.
   ui:
@@ -135,6 +154,8 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
+          # The full sets only: the single-installer artifacts hold copies of files already in them.
+          pattern: CodeCork-*
           merge-multiple: true
 
       - name: Upload to a draft release
