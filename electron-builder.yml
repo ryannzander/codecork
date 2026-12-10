@@ -1,5 +1,6 @@
 # How the desktop app is packaged. `npm run dist` builds for the machine it runs on;
-# .github/workflows/build.yml builds every platform.
+# .github/workflows/build.yml builds every platform. Both go through build/pack.cjs,
+# which adds the signing settings to this file: do not package with this file alone.
 appId: dev.codecork.app
 productName: CodeCork
 
@@ -36,15 +37,13 @@ mac:
     - target: zip
       arch: [arm64, x64]
   artifactName: ${productName}-${version}-mac-${arch}.${ext}
-  # No Developer ID yet. "-" is an ad-hoc signature: Apple Silicon refuses to start
-  # an app that has none at all. Set CSC_LINK / CSC_KEY_PASSWORD, drop this line and
-  # turn hardenedRuntime on to ship a properly signed build.
-  identity: "-"
-  hardenedRuntime: false
+  # Signing (identity, hardened runtime, notarization) is decided in build/pack.cjs,
+  # which is the file to package with: it depends on the certificates at hand.
   gatekeeperAssess: false
   darkModeSupport: true
   extendInfo:
     NSMicrophoneUsageDescription: CodeCork uses the microphone when you dictate a message.
+    NSAppleEventsUsageDescription: A program you ran in CodeCork's terminal wants to control another app.
     # Lets a folder be dropped on the Dock icon.
     CFBundleDocumentTypes:
       - CFBundleTypeName: Folder

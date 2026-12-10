@@ -10,3 +10,5 @@ examples/next-app/.vscode/
 examples/next-app/AGENTS.md
 release/
 .ui-results/
+# Scratch checkouts made by coding agents.
+.claude/worktrees/

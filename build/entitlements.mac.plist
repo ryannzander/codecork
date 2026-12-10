@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- What the signed macOS app may do under the hardened runtime. Kept to what the app uses. -->
+<plist version="1.0">
+<dict>
+  <!-- The JavaScript engine compiles code as it runs. -->
+  <key>com.apple.security.cs.allow-jit</key>
+  <true/>
+  <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+  <true/>
+  <!-- Voice dictation. -->
+  <key>com.apple.security.device.audio-input</key>
+  <true/>
+  <!-- Programs run from the built-in terminal may script other apps; macOS asks the user each time. -->
+  <key>com.apple.security.automation.apple-events</key>
+  <true/>
+</dict>
+</plist>

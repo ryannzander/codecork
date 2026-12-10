@@ -30,7 +30,7 @@ npm run dist
 
 The result lands in `release/`. Every push also builds all three platforms on GitHub Actions (the **Build** workflow); the installers are attached to each run as artifacts. For a Mac, `Mac-AppleSilicon` or `Mac-Intel` holds just the one installer; `CodeCork-macOS` holds everything the updater needs as well.
 
-The builds are not signed with a Developer ID yet. On macOS, open the app the first time with right-click → **Open**; if macOS says the app is damaged, clear the download flag:
+The builds are not signed with a Developer ID until the certificates are added (see [Signed builds](#signed-builds)). Until then, on macOS, open the app the first time with right-click → **Open**; if macOS says the app is damaged, clear the download flag:
 
 ```bash
 xattr -cr /Applications/CodeCork.app
@@ -136,7 +136,7 @@ npm run test:app
 ## Known limits
 
 - **Nobody has used the macOS or Windows build by hand yet.** On CI the engine and host tests pass on all three systems, and the packaged app is launched and smoke-tested on each (window, sandbox, permissions, terminal module, updater, clean exit). The interface tests run in a browser on Linux only; the terminal tests also run on macOS CI; voice was driven on Linux only, and never with a real speech model.
-- **Builds are not signed.** macOS will refuse to open the app until you clear the quarantine flag (see above), and on macOS the app cannot install updates by itself without a signature: it links to the release page instead. Windows shows a SmartScreen warning.
+- **Builds are not signed yet.** Signing is wired up but has never run: it needs certificates only the owner can buy (see [Signed builds](#signed-builds)). Until then macOS will refuse to open the app until you clear the quarantine flag (see above), and on macOS the app cannot install updates by itself without a signature: it links to the release page instead. Windows shows a SmartScreen warning.
 - **Cloud sessions** are started through the Claude Code CLI. The sidebar lists sessions started from this app only, without live progress; open one in the browser to watch it. Continuing a session locally is one-way. On Windows this needs the native `claude.exe`, not the npm install.
 - **Voice** needs to download its model from huggingface.co once. If that is blocked on your network, dictation says so and nothing else is affected.
 - **Text you have typed in the editor but not yet saved** (about half a second with autosave on) is not visible to the agent.
@@ -144,3 +144,30 @@ npm run test:app
 ## Releases
 
 Pushing a tag `v<version>` that matches `package.json` builds all platforms and uploads the installers to a **draft** GitHub release. Publish the draft and installed apps will offer the update.
+
+## Signed builds
+
+A signed build opens with a double-click (no right-click, no `xattr`), updates itself on macOS, and does not trip the Windows SmartScreen warning. The build already knows how to sign: it does so as soon as the credentials below exist as **repository secrets** (GitHub → Settings → Secrets and variables → Actions), and builds unsigned, as it does now, while they do not. The run's summary page says which it did, and a signed build that fails verification fails the run.
+
+**macOS** needs an [Apple Developer Program](https://developer.apple.com/programs/) membership (US$99 a year).
+
+1. In Xcode → Settings → Accounts → Manage Certificates, or on developer.apple.com, create a **Developer ID Application** certificate.
+2. In Keychain Access, export it with its private key as a `.p12` file with a password.
+3. At [account.apple.com](https://account.apple.com) → Sign-In and Security, create an **app-specific password**.
+4. Add the secrets:
+
+| Secret | Value |
+| --- | --- |
+| `CSC_LINK` | the `.p12` file, base64-encoded: `base64 -i certificate.p12 \| pbcopy` |
+| `CSC_KEY_PASSWORD` | the password you gave the `.p12` |
+| `APPLE_ID` | the Apple account's email |
+| `APPLE_APP_SPECIFIC_PASSWORD` | the app-specific password |
+| `APPLE_TEAM_ID` | the ten-character team ID (developer.apple.com → Membership) |
+
+With only the first two the app is signed but not notarized, and macOS still warns; all five give the build macOS opens without comment.
+
+**Windows** needs a code-signing certificate. Either a certificate file (`WIN_CSC_LINK`: the `.pfx`, base64-encoded; `WIN_CSC_KEY_PASSWORD`), or [Azure Trusted Signing](https://azure.microsoft.com/products/trusted-signing) (about US$10 a month, and the one that clears SmartScreen without a hardware token): `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_SIGN_ENDPOINT`, `AZURE_SIGN_ACCOUNT`, `AZURE_SIGN_PROFILE`, `AZURE_SIGN_PUBLISHER`.
+
+**On your own Mac**, with the certificate in your keychain: `CSC_NAME="Your Name (TEAMID)" APPLE_ID=… APPLE_APP_SPECIFIC_PASSWORD=… APPLE_TEAM_ID=… npm run dist`.
+
+The settings live in `build/signing.cjs`, `build/pack.cjs` and `build/entitlements.mac.plist`. None of this has run with a real certificate yet: expect to fix something on the first signed build.

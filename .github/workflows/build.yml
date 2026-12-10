@@ -34,9 +34,6 @@ jobs:
           - { os: macos-latest, name: macOS, target: --mac }
           - { os: windows-latest, name: Windows, target: --win }
           - { os: ubuntu-latest, name: Linux, target: --linux }
-    env:
-      # No signing certificates yet: never go looking for one in the runner's keychain.
-      CSC_IDENTITY_AUTO_DISCOVERY: "false"
     steps:
       - uses: actions/checkout@v4
 
@@ -60,8 +57,61 @@ jobs:
         run: node build/add-native.mjs darwin-x64
 
       # Publishing is the release job's business, so that three parallel builds never race to create the release.
+      #
+      # Signing: build/pack.cjs signs when the certificates below exist as repository secrets, and
+      # builds exactly as before (ad-hoc on macOS, unsigned on Windows) when they do not. Each
+      # secret reaches only the platform it is for, and only this step: not the install or the tests.
       - name: Package
-        run: npx electron-builder ${{ matrix.target }} --publish never
+        id: package
+        shell: bash
+        env:
+          CSC_LINK: ${{ matrix.name == 'macOS' && secrets.CSC_LINK || '' }}
+          CSC_KEY_PASSWORD: ${{ matrix.name == 'macOS' && secrets.CSC_KEY_PASSWORD || '' }}
+          APPLE_ID: ${{ matrix.name == 'macOS' && secrets.APPLE_ID || '' }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ matrix.name == 'macOS' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ matrix.name == 'macOS' && secrets.APPLE_TEAM_ID || '' }}
+          WIN_CSC_LINK: ${{ matrix.name == 'Windows' && secrets.WIN_CSC_LINK || '' }}
+          WIN_CSC_KEY_PASSWORD: ${{ matrix.name == 'Windows' && secrets.WIN_CSC_KEY_PASSWORD || '' }}
+          AZURE_TENANT_ID: ${{ matrix.name == 'Windows' && secrets.AZURE_TENANT_ID || '' }}
+          AZURE_CLIENT_ID: ${{ matrix.name == 'Windows' && secrets.AZURE_CLIENT_ID || '' }}
+          AZURE_CLIENT_SECRET: ${{ matrix.name == 'Windows' && secrets.AZURE_CLIENT_SECRET || '' }}
+          AZURE_SIGN_ENDPOINT: ${{ matrix.name == 'Windows' && secrets.AZURE_SIGN_ENDPOINT || '' }}
+          AZURE_SIGN_ACCOUNT: ${{ matrix.name == 'Windows' && secrets.AZURE_SIGN_ACCOUNT || '' }}
+          AZURE_SIGN_PROFILE: ${{ matrix.name == 'Windows' && secrets.AZURE_SIGN_PROFILE || '' }}
+          AZURE_SIGN_PUBLISHER: ${{ matrix.name == 'Windows' && secrets.AZURE_SIGN_PUBLISHER || '' }}
+        run: |
+          signing=$(node -p "const p = require('./build/signing.cjs').plan; process.platform === 'darwin' ? p.mac : process.platform === 'win32' ? p.windows : 'not signed (Linux packages never are)'")
+          echo "signing=$signing" >> "$GITHUB_OUTPUT"
+          echo "**${{ matrix.name }}**: $signing" >> "$GITHUB_STEP_SUMMARY"
+          npx electron-builder ${{ matrix.target }} --config build/pack.cjs --publish never
+
+      # A signed build that does not verify must not reach anyone.
+      - name: Check the signature (macOS)
+        if: runner.os == 'macOS' && startsWith(steps.package.outputs.signing, 'signed')
+        run: |
+          for app in release/mac-arm64/CodeCork.app release/mac/CodeCork.app; do
+            codesign --verify --deep --strict --verbose=2 "$app"
+            codesign -dv --verbose=2 "$app" 2>&1 | grep -E "^(Authority|TeamIdentifier|flags|CodeDirectory)"
+          done
+
+      - name: Check that macOS will open it (notarized)
+        if: runner.os == 'macOS' && steps.package.outputs.signing == 'signed and notarized'
+        run: |
+          for app in release/mac-arm64/CodeCork.app release/mac/CodeCork.app; do
+            xcrun stapler validate "$app"
+            spctl --assess --type execute --verbose=2 "$app"
+          done
+
+      - name: Check the signature (Windows)
+        if: runner.os == 'Windows' && startsWith(steps.package.outputs.signing, 'signed')
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem release/*.exe) + @(Get-Item release/win-unpacked/CodeCork.exe)
+          foreach ($file in $files) {
+            $sig = Get-AuthenticodeSignature $file.FullName
+            "$($file.Name): $($sig.Status) $($sig.SignerCertificate.Subject)"
+            if ($sig.Status -ne 'Valid') { throw "$($file.Name) is not validly signed" }
+          }
 
       - name: Smoke-test the packaged app
         if: runner.os == 'Linux'
