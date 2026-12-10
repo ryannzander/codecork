@@ -404,8 +404,9 @@ export class Scheduler {
 
   private view(task: ScheduledTask): TaskView {
     const runs = this.runsOf(task.id);
+    // The one that ended last, not the one that began last: a time skipped while a long run was going must not hide how that run ended.
     let last: TaskRun | undefined;
-    for (let i = runs.length - 1; i >= 0 && !last; i--) if (!GOING.includes(runs[i]!.state)) last = runs[i];
+    for (const run of runs) if (!GOING.includes(run.state) && (!last || (run.end ?? run.at) >= (last.end ?? last.at))) last = run;
     return {
       ...task,
       projectName: path.basename(task.project),

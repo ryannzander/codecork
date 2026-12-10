@@ -394,6 +394,8 @@ describe("the schedule", () => {
     ]);
     expect(s.started.length).toBe(1);
     s.end("stub1");
+    // The list shows how the long run ended, not the times skipped while it ran.
+    expect(r.api.list().tasks[0]!.last).toMatchObject({ state: "done", due: at("2026-12-10T08:15") });
     r.clock.advanceTo(at("2026-12-10T09:00"));
     expect(s.started.length).toBe(2);
     expect(states(r, task.id)).toEqual(["running", "skipped", "skipped", "done"]);

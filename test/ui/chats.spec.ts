@@ -318,7 +318,7 @@ test.describe("the sidebar", () => {
 
   test("the foot shows the default model and opens Settings", async ({ app }) => {
     await expect(app.page.locator(".rail-foot .foot-text")).toHaveText("Claude · Sonnet 5.5");
-    await app.page.locator(".rail-foot button").click();
+    await app.page.locator('.rail-foot button[title^="Settings"]').click();
     await expect(app.page.locator(".dialog.settings")).toBeVisible();
     await app.page.keyboard.press("Escape");
     await expect(app.page.locator(".dialog.settings")).toHaveCount(0);

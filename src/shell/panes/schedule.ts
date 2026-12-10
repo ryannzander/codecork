@@ -34,7 +34,7 @@ const STATE: Record<RunState, { label: string; tone: "ok" | "busy" | "wait" | "b
 /** What a run may do with nobody watching, in the order of how much it can do alone. */
 const UNATTENDED: { value: Permission; label: string; detail: string }[] = [
   { value: "plan", label: "Read-only", detail: "Reads and reports. Changes nothing and never waits for you." },
-  { value: "ask", label: "Ask me", detail: "Edits files, but waits for your OK before it runs any command. You get a notification. If nobody answers, the run ends at its time limit." },
+  { value: "ask", label: "Ask me", detail: "Edits files, but waits for your OK before it runs commands, other than harmless ones that only read. You get a notification. If nobody answers, the run ends at its time limit." },
   { value: "auto", label: "Ask about risky commands", detail: "Edits files and runs commands. Waits for your OK only before commands that look destructive." },
   { value: "full", label: "Full access in this project", detail: "Edits files and runs any command without asking, so it never waits. Use it in projects you can restore." },
 ];

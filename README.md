@@ -92,6 +92,18 @@ Everything is a tab: chats, the preview, files, diffs, terminals. Drag a tab ont
 
 The shortcuts keep working while the preview or a terminal has the keyboard. The full list is in Settings.
 
+## Scheduled tasks
+
+Write a prompt once and CodeCork sends it on a schedule, in a project you choose: a nightly test run, a weekly tidy-up, a summary every morning. Open **Scheduled** with the clock at the foot of the sidebar, or run "Scheduled tasks" from the command palette.
+
+- **When.** Every few minutes or hours, every day, on weekdays, weekly, monthly, once, or a cron expression (five fields, with lists, ranges, steps and names for months and days). The form checks the schedule as you type and says when the next run is. Times are this computer's unless you pick a time zone. When the clocks change, nothing is skipped and nothing runs twice: a time that does not exist that night runs at the moment the clocks jump, and a time that comes twice runs the first time only.
+- **Each run is a new chat** in the project, named after the task and the time, so you can read it and carry on from there. The history keeps the newest 50 runs: how each ended, how long it took, and what it cost when the CLI reports it.
+- **With nobody watching**, a run is one of: read-only; "ask me", which waits for your OK before it runs commands (you get a notification, and a run nobody answers ends at its time limit); ask about risky commands only; or full access in that project. Every run has a time limit, 30 minutes unless you change it.
+- **Tasks only run while CodeCork is running.** A time that passes while it is closed or the computer is asleep is made up for once when it is back, or skipped, as the task says; the history shows which. A task never has two runs going: a time that comes while the last run is still working is skipped. At most two tasks run at the same moment; the others wait their turn.
+- **Keeping it running.** In the desktop app, "Open CodeCork when I log in" starts it with the computer, out of the way. While a task is switched on, closing the window keeps the app going: in the Dock on macOS, in the notification area on Windows. On Linux, closing the window quits, because a tray icon cannot be counted on there: minimise the window instead.
+
+The staying-alive and log-in parts were run on Linux only, with the Windows behaviour forced on for the test (`npm run test:app:background`); nobody has tried them on macOS or Windows.
+
 ## How it is put together
 
 ```

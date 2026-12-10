@@ -156,7 +156,7 @@ test.describe("making a task", () => {
     await expect(preview).toContainText("At 07:30 on weekdays. Next run");
 
     // Every choice about what an unattended run may do says what it means.
-    await expect(form.locator(".sched-choice")).toHaveText([/Read-only.*Changes nothing and never waits/, /Ask me.*waits for your OK before it runs any command.*ends at its time limit/, /Ask about risky commands.*only before commands that look destructive/, /Full access in this project.*without asking, so it never waits/]);
+    await expect(form.locator(".sched-choice")).toHaveText([/Read-only.*Changes nothing and never waits/, /Ask me.*waits for your OK before it runs commands.*ends at its time limit/, /Ask about risky commands.*only before commands that look destructive/, /Full access in this project.*without asking, so it never waits/]);
     await expect(form.getByRole("radio", { name: /Ask me/ })).toBeChecked();
     await form.getByRole("radio", { name: /Read-only/ }).check();
     await expect(form.getByLabel("Run in")).toHaveValue("project");
