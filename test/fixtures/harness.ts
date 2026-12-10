@@ -1,0 +1,251 @@
+/**
+ * Shared by the unit and host tests: a sandboxed home folder, temp folders
+ * that clean themselves up, the fake Claude CLI and its log, and an engine
+ * (TaskManager + plain-files editor) with its journal captured.
+ *
+ * Importing this file moves HOME to a temp folder and puts a stub `npm` first
+ * on PATH, so nothing a test does can touch the real ~/.codecork or ~/CodeCork
+ * or reach the network through a package manager.
+ */
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterAll } from "vitest";
+import { FsEditor } from "../../src/core/fsEditor";
+import type { ChatConfig, ChatRequest, Journal, Settings } from "../../src/core/tasks";
+import { TaskManager } from "../../src/core/tasks";
+import type { HostMessage } from "../../src/core/protocol";
+
+export const FAKE = path.resolve(__dirname, "fake-claude");
+export const BIN = path.resolve(__dirname, "bin");
+
+const made: string[] = [];
+
+/** A fresh temp folder, removed when the test file is done. */
+export function tmp(prefix = "codecork-test-"): string {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+  made.push(dir);
+  return dir;
+}
+
+export const HOME = tmp("codecork-home-");
+process.env.HOME = HOME;
+process.env.USERPROFILE = HOME;
+if (!(process.env.PATH ?? "").startsWith(BIN)) process.env.PATH = `${BIN}${path.delimiter}${process.env.PATH ?? ""}`;
+delete process.env.CODECORK_DEV;
+
+afterAll(async () => {
+  // Children that were told to stop may still be on their way out and writing.
+  await sleep(20);
+  for (const dir of made.splice(0)) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+});
+
+export const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+/** Polls until `fn` returns something truthy, and returns it. */
+export async function waitFor<T>(fn: () => T | undefined | null | false | Promise<T | undefined | null | false>, what = "condition", timeout = 8000): Promise<T> {
+  const started = Date.now();
+  for (;;) {
+    const value = await fn();
+    if (value) return value;
+    if (Date.now() - started > timeout) throw new Error(`timed out waiting for ${what}`);
+    await sleep(5);
+  }
+}
+
+/** A prompt the fake CLI runs step by step. */
+export function script(steps: unknown[]): string {
+  return `FAKE:script ${JSON.stringify(steps)}`;
+}
+
+export function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export interface FakeRecord {
+  pid: number;
+  event: "start" | "user" | "exit";
+  args?: string[];
+  cwd?: string;
+  session?: string;
+  model?: string;
+  turn?: number;
+  text?: string;
+  images?: number;
+  code?: number;
+}
+
+/** What the fake CLI processes started from this test file have logged. */
+export class FakeLog {
+  readonly file: string;
+
+  constructor() {
+    this.file = path.join(tmp("codecork-fakelog-"), "log.jsonl");
+    process.env.FAKE_CLAUDE_LOG = this.file;
+  }
+
+  all(): FakeRecord[] {
+    let text = "";
+    try {
+      text = fs.readFileSync(this.file, "utf8");
+    } catch {
+      return [];
+    }
+    return text
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => JSON.parse(l) as FakeRecord);
+  }
+
+  starts(): FakeRecord[] {
+    return this.all().filter((r) => r.event === "start");
+  }
+
+  users(): FakeRecord[] {
+    return this.all().filter((r) => r.event === "user");
+  }
+
+  pids(): number[] {
+    return [...new Set(this.starts().map((r) => r.pid))];
+  }
+
+  /** The start record of the process that received the message containing `needle`. */
+  procOf(needle: string): FakeRecord | undefined {
+    const user = this.users().find((u) => u.text?.includes(needle));
+    return user && this.starts().find((s) => s.pid === user.pid);
+  }
+
+  /** The value following a flag in a process's arguments. */
+  static flag(rec: FakeRecord | undefined, name: string): string | undefined {
+    const args = rec?.args ?? [];
+    const at = args.indexOf(name);
+    return at >= 0 ? args[at + 1] : undefined;
+  }
+
+  clear(): void {
+    fs.rmSync(this.file, { force: true });
+  }
+
+  /** Resolves once every fake process that ever started has exited. */
+  async gone(timeout = 8000): Promise<void> {
+    await waitFor(() => this.pids().every((p) => !alive(p)), "fake CLI processes to exit", timeout);
+  }
+}
+
+export const PAGE = `export default function Home() {
+  return (
+    <main className="p-6">
+      <h1 className="text-4xl font-bold">Edit what you see</h1>
+      <p className="mt-4">One</p>
+      <p className="mt-4">Two</p>
+    </main>
+  );
+}
+`;
+
+/** A small project on disk: app/page.tsx, package.json (no dev script), plus whatever is asked for. */
+export function makeProject(files: Record<string, string> = {}, prefix = "codecork-proj-"): string {
+  const root = tmp(prefix);
+  const all: Record<string, string> = { "app/page.tsx": PAGE, "package.json": "{}\n", ...files };
+  for (const [rel, text] of Object.entries(all)) {
+    fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+    fs.writeFileSync(path.join(root, rel), text);
+  }
+  return root;
+}
+
+export const BASE_SETTINGS: Settings = { claudeCommand: FAKE, quickModel: "haiku", fullModel: "sonnet", chatModel: "sonnet", quickCrop: false, modifier: "alt", subscriptionOnly: true };
+
+export type J<T extends Journal["type"]> = Extract<Journal, { type: T }>;
+
+/** The engine against the fake CLI, with everything it reports captured. */
+export class Engine {
+  readonly root: string;
+  readonly editor: FsEditor;
+  readonly tasks: TaskManager;
+  readonly journal: Journal[] = [];
+  readonly sent: HostMessage[] = [];
+  readonly logs: string[] = [];
+  settings: Settings;
+  private seq = 0;
+
+  constructor(settings: Partial<Settings> = {}, files: Record<string, string> = {}) {
+    this.root = makeProject(files);
+    this.settings = { ...BASE_SETTINGS, ...settings };
+    this.editor = new FsEditor(this.root);
+    this.tasks = new TaskManager({
+      editor: this.editor,
+      send: (m) => this.sent.push(m),
+      log: (l) => this.logs.push(l),
+      journal: (e) => this.journal.push(e),
+      settings: () => this.settings,
+      scratch: path.join(this.root, ".scratch"),
+    });
+  }
+
+  static async start(settings: Partial<Settings> = {}, files: Record<string, string> = {}): Promise<Engine> {
+    const engine = new Engine(settings, files);
+    await engine.tasks.start();
+    return engine;
+  }
+
+  read(file: string): string {
+    return fs.readFileSync(path.join(this.root, file), "utf8");
+  }
+
+  exists(file: string): boolean {
+    return fs.existsSync(path.join(this.root, file));
+  }
+
+  id(prefix = "t"): string {
+    return `${prefix}${++this.seq}-${Math.random().toString(36).slice(2, 7)}`;
+  }
+
+  /** Everything journalled for one turn. */
+  of(turn: string): Journal[] {
+    return this.journal.filter((e) => e.turn === turn);
+  }
+
+  kind<T extends Journal["type"]>(turn: string, type: T): J<T>[] {
+    return this.of(turn).filter((e): e is J<T> => e.type === type);
+  }
+
+  end(turn: string): J<"end"> | undefined {
+    return this.kind(turn, "end")[0];
+  }
+
+  texts(turn: string): string[] {
+    return this.kind(turn, "text").map((e) => e.text);
+  }
+
+  /** Sends scripted steps as one chat turn and waits for it to end. */
+  async turn(chat: string, steps: unknown[], extra: Partial<ChatRequest> = {}): Promise<string> {
+    const turn = extra.turn ?? this.id();
+    await this.tasks.sendChat({ chat, text: script(steps), ...extra, turn });
+    return turn;
+  }
+
+  /** Starts a turn without waiting for it. */
+  begin(chat: string, steps: unknown[], extra: Partial<ChatRequest> = {}): { turn: string; done: Promise<void> } {
+    const turn = extra.turn ?? this.id();
+    const done = this.tasks.sendChat({ chat, text: script(steps), ...extra, turn });
+    done.catch(() => undefined);
+    return { turn, done };
+  }
+
+  /** Waits for the next permission question of a turn. */
+  ask(turn: string, nth = 0): Promise<J<"ask">> {
+    return waitFor(() => this.kind(turn, "ask")[nth], `ask #${nth} of ${turn}`);
+  }
+
+  dispose(): void {
+    this.tasks.dispose();
+  }
+}
+
+export const config = (permission: ChatConfig["permission"], model = "sonnet", effort?: ChatConfig["effort"]): ChatConfig => ({ model, effort, permission });

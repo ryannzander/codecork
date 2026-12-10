@@ -1,5 +1,13 @@
-/** Messages between the shell webview and the extension host. */
+/**
+ * Messages between the shell (the window's UI) and the host (the Node side),
+ * as JSON over one websocket. Almost everything is a call to a named service;
+ * the host also pushes state, chat events and service events.
+ */
 import type { Chat, ChatEvent } from "../core/chat";
+import type { Effort, ModelInfo, Permission } from "../core/models";
+import type { AppSettings } from "../host/settings";
+
+export type { AppSettings };
 
 export type PreviewState = "off" | "installing" | "starting" | "ready" | "failed" | "stopped";
 
@@ -7,6 +15,8 @@ export interface ProjectRef {
   name: string;
   path: string;
   current?: boolean;
+  /** A turn is running there right now. */
+  running?: boolean;
 }
 
 export interface ChatSummary {
@@ -14,49 +24,138 @@ export interface ChatSummary {
   title: string;
   updatedAt: number;
   running?: boolean;
+  /** The agent is waiting for a yes or no. */
+  waiting?: boolean;
+  cloud?: boolean;
 }
 
-export interface ShellState {
-  /** The open Next.js project, or null on the home screen. */
-  project: { name: string; path: string } | null;
+export interface Queued {
+  id: string;
+  text: string;
+  images: number;
+}
+
+export interface UpdateState {
+  state: "idle" | "checking" | "available" | "downloading" | "ready" | "error";
+  version?: string;
+  /** Where to download it by hand when it cannot install itself. */
+  url?: string;
+  percent?: number;
+  detail?: string;
+}
+
+export interface AppState {
+  version: string;
+  platform: "mac" | "win" | "linux";
+  /** Running as the desktop app (not in a browser tab). */
+  desktop: boolean;
+  /** The open project, or null on the home screen. */
+  project: { name: string; path: string; next: boolean } | null;
   projects: ProjectRef[];
   chats: ChatSummary[];
-  chat: Chat | null;
-  busy: boolean;
-  model: string;
-  models: string[];
+  /** The chat that selections in the preview go to. */
+  active?: string;
   /** `stamped` is null until the page has reported whether it carries source stamps. */
-  preview: { origin: string; state: PreviewState; detail?: string; stamped: boolean | null };
-  /** How the lasso key is written on this machine, e.g. "Alt" or "⌥". */
+  preview: { origin: string; state: PreviewState; detail?: string; stamped: boolean | null; external?: string };
+  settings: AppSettings;
+  models: ModelInfo[];
+  /** How the selection key is written on this machine, e.g. "Alt" or "⌥". */
   modifier: string;
-  mac: boolean;
-  codeOpen: boolean;
-  /** Set when the Claude CLI cannot be used; shown in place of the hint. */
+  /** Set when the Claude CLI cannot be used. */
   problem?: string;
-  /** True when VS Code's own chrome is still showing and the user has not yet said whether to hide it. */
-  quietOffer?: boolean;
+  /** Messages waiting for a running turn to finish, per chat. */
+  queues: Record<string, Queued[]>;
+  /** Commands the user always allows in this project. */
+  rules: string[];
+  update?: UpdateState;
 }
 
-export type ToHost =
-  | { type: "ready" }
-  | { type: "send"; text: string; images: string[]; scratch: boolean }
-  | { type: "stop" }
-  | { type: "newChat" }
-  | { type: "openChat"; id: string }
-  | { type: "deleteChat"; id: string }
-  | { type: "openFile"; file: string; line?: number }
-  | { type: "undo"; turn: string }
-  | { type: "openProject"; path: string }
-  | { type: "pickFolder" }
-  | { type: "setModel"; model: string }
-  | { type: "toggleCode" }
-  | { type: "restartPreview" }
-  | { type: "openExternal"; path: string }
-  | { type: "settings" }
-  | { type: "quiet"; apply: boolean };
+export interface SendRequest {
+  /** Unset: the active chat, or a new one. */
+  chat?: string;
+  text: string;
+  /** data: URLs. */
+  images: string[];
+  /** Make a new project for this message. */
+  scratch?: boolean;
+  /** Project files the user pointed at with @. */
+  files?: string[];
+  /** Start in plan mode whatever the chat is set to (the "Plan first" button). */
+  plan?: boolean;
+}
+
+export interface ChatConfigPatch {
+  model?: string;
+  effort?: Effort;
+  permission?: Permission;
+}
+
+export interface DirListing {
+  path: string;
+  parent: string | null;
+  dirs: string[];
+  /** The folder holds a Next.js app. */
+  next: boolean;
+}
+
+/** The `app` service: everything about projects, chats and the preview. */
+export interface AppApi {
+  state(): AppState;
+  send(req: SendRequest): Promise<{ chat: string } | { error: string }>;
+  stop(chat: string): void;
+  answer(chat: string, ask: string, allow: boolean, always?: boolean): void;
+  configure(chat: string, patch: ChatConfigPatch): void;
+  chat(id: string): Chat | null;
+  newChat(): Chat | null;
+  activate(chat: string): void;
+  deleteChat(id: string): void;
+  renameChat(id: string, title: string): void;
+  /** A copy of the chat up to and including the given item. */
+  forkChat(id: string, upto?: string): Chat | null;
+  exportChat(id: string): string;
+  unqueue(chat: string, id: string): void;
+  undo(turn: string): Promise<boolean>;
+  openProject(path: string): Promise<{ ok: true } | { error: string }>;
+  closeProject(): Promise<void>;
+  forgetProject(path: string): void;
+  /** The system's folder dialog; null when there is none (in a browser) or it was cancelled. */
+  pickFolder(): Promise<string | null>;
+  browse(dir?: string): DirListing;
+  restartPreview(): Promise<void>;
+  setDevServer(url: string): Promise<void>;
+  openExternal(target: string): void;
+  reveal(file: string): void;
+  settings(patch: Partial<AppSettings>): void;
+  removeRule(rule: string): void;
+  /** Layout and other window state, kept by the host so it survives restarts. */
+  saveUi(key: string, value: unknown): void;
+  restartClaude(): void;
+}
+
+export type ToHost = { type: "rpc"; id: number; service: string; method: string; args: unknown[] };
 
 export type ToShell =
-  | { type: "state"; state: ShellState }
+  | { type: "result"; id: number; ok: true; value: unknown }
+  | { type: "result"; id: number; ok: false; error: string }
+  | { type: "state"; state: AppState }
   | { type: "event"; event: ChatEvent }
-  | { type: "url"; url: string }
-  | { type: "focus" };
+  /** A service event, e.g. terminal output or "the agent opened a file". */
+  | { type: "push"; service: string; name: string; data: unknown };
+
+/** What the page is born with, so the first paint does not wait for the socket. */
+export interface Boot {
+  state: AppState;
+  ui: Record<string, unknown>;
+  token: string;
+}
+
+/** Events the `editor` service pushes. Files are project-relative. */
+export type EditorPush =
+  | { name: "present"; data: { file: string; line: number } }
+  | { name: "reveal"; data: { file: string; line: number } }
+  | { name: "highlight"; data: { file: string; start: number; end: number } }
+  /** The file changed on disk because the agent edited it. `line` is where. */
+  | { name: "changed"; data: { file: string; line?: number; lines?: number; label?: string } }
+  | { name: "removed"; data: { file: string } }
+  | { name: "diff"; data: { file: string; before: string } }
+  | { name: "status"; data: { text: string | null } };

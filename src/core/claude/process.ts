@@ -26,7 +26,13 @@ export interface ClaudeOptions {
   mcp?: Record<string, { type: "http"; url: string; headers?: Record<string, string> }>;
   /** Which settings files the CLI reads: "" for none, "project" for CLAUDE.md and project settings. */
   settingSources?: string;
-  effort?: "low" | "medium" | "high";
+  effort?: "low" | "medium" | "high" | "xhigh" | "max";
+  /** Keep the session on disk so `resume` can pick it up later. Off for one-shot tasks. */
+  persist?: boolean;
+  /** Session id of a conversation to continue. */
+  resume?: string;
+  /** MCP tool the CLI asks before anything that is not pre-allowed, e.g. `mcp__codecork__approve`. */
+  permissionTool?: string;
   /** Stream text as it is written (stream_event messages), for the chat. */
   partialMessages?: boolean;
   /** Drop ANTHROPIC_API_KEY so the subscription login is used. */
@@ -46,8 +52,26 @@ export interface ClaudeMessage {
   result?: string;
   duration_api_ms?: number;
   total_cost_usd?: number;
-  message?: { content?: AssistantBlock[] };
+  session_id?: string;
+  message?: { content?: AssistantBlock[] | ResultBlock[]; usage?: TokenUsage; model?: string };
+  usage?: TokenUsage;
+  modelUsage?: Record<string, { contextWindow?: number; costUSD?: number }>;
   [key: string]: unknown;
+}
+
+export interface TokenUsage {
+  input_tokens?: number;
+  output_tokens?: number;
+  cache_read_input_tokens?: number;
+  cache_creation_input_tokens?: number;
+}
+
+/** What a tool returned, as the CLI reports it back in a `user` message. */
+export interface ResultBlock {
+  type: "tool_result";
+  tool_use_id: string;
+  content?: string | { type: string; text?: string }[];
+  is_error?: boolean;
 }
 
 export type AssistantBlock =
@@ -131,7 +155,7 @@ export class ClaudeProcess extends EventEmitter<Events> {
       "--output-format", "stream-json",
       "--verbose",
       "--model", o.model,
-      "--no-session-persistence",
+      ...(o.persist ? [] : ["--no-session-persistence"]),
       "--disable-slash-commands",
       "--strict-mcp-config",
       "--setting-sources", o.settingSources ?? "",
@@ -142,6 +166,8 @@ export class ClaudeProcess extends EventEmitter<Events> {
     if (o.mcp) args.push("--mcp-config", file("mcp.json", JSON.stringify({ mcpServers: o.mcp })));
     if (o.allowedTools?.length) args.push("--allowedTools", o.allowedTools.join(","));
     if (o.effort) args.push("--effort", o.effort);
+    if (o.resume) args.push("--resume", o.resume);
+    if (o.permissionTool) args.push("--permission-prompt-tool", o.permissionTool);
     if (o.partialMessages) args.push("--include-partial-messages");
     // On Windows an empty argument vanishes under shell quoting; spell it out.
     return process.platform === "win32" ? args.map((a) => (a === "" ? '""' : /\s/.test(a) ? `"${a}"` : a)) : args;

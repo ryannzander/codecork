@@ -8,3 +8,4 @@ next-env.d.ts
 test/e2e/last-run.png
 examples/next-app/.vscode/
 examples/next-app/AGENTS.md
+release/

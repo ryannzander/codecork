@@ -1,0 +1,116 @@
+/** What the window knows: the host's state, the chats it has open, and its own saved bits (layout, drafts). */
+import { applyEvent, type Chat, type ChatEvent } from "../core/chat";
+import { debounce, Emitter } from "./dom";
+import type { AppState, Boot } from "./protocol";
+import { app, chatEvent, connection, reconnected, stateChanged } from "./rpc";
+
+declare global {
+  interface Window {
+    __BOOT__: Boot;
+  }
+}
+
+const boot = window.__BOOT__;
+
+export let state: AppState = boot.state;
+/** Fires after `state` has been replaced. The argument is the previous state. */
+export const changed = new Emitter<AppState>();
+/** Fires when the open project changes (including to and from the home screen). */
+export const projectChanged = new Emitter<string | null>();
+
+export const isMac = (): boolean => state.platform === "mac";
+/** "⌘" on a Mac, "Ctrl+" elsewhere. */
+export const mod = (): string => (isMac() ? "⌘" : "Ctrl+");
+
+// ---- chats --------------------------------------------------------------------
+
+const chats = new Map<string, Chat>();
+const loading = new Map<string, Promise<Chat | null>>();
+/** Fires for every event applied to a loaded chat, and with `event: null` when a chat was (re)loaded whole. */
+export const chatChanged = new Emitter<{ chat: Chat; event: ChatEvent | null }>();
+
+export function getChat(id: string): Chat | undefined {
+  return chats.get(id);
+}
+
+/** The chat, fetched from the host the first time it is asked for. */
+export function loadChat(id: string, force = false): Promise<Chat | null> {
+  const have = chats.get(id);
+  if (have && !force) return Promise.resolve(have);
+  let pending = loading.get(id);
+  if (!pending) {
+    pending = app
+      .chat(id)
+      .then((chat) => {
+        if (chat) {
+          chats.set(id, chat);
+          chatChanged.emit({ chat, event: null });
+        } else chats.delete(id);
+        return chat;
+      })
+      .finally(() => loading.delete(id));
+    loading.set(id, pending);
+  }
+  return pending;
+}
+
+export function putChat(chat: Chat): void {
+  chats.set(chat.id, chat);
+}
+
+export function dropChat(id: string): void {
+  chats.delete(id);
+}
+
+chatEvent.on((event) => {
+  const chat = chats.get(event.chat);
+  // A chat that is still loading will arrive with this event already in it.
+  if (!chat) return;
+  applyEvent(chat, event);
+  chatChanged.emit({ chat, event });
+});
+
+stateChanged.on((next) => {
+  const prev = state;
+  state = next;
+  if ((prev.project?.path ?? null) !== (next.project?.path ?? null)) {
+    chats.clear();
+    projectChanged.emit(next.project?.path ?? null);
+  }
+  changed.emit(prev);
+});
+
+connection.on((up) => {
+  // Events sent while the socket was down are gone: fetch the open chats again.
+  if (up && reconnected()) for (const id of [...chats.keys()]) void loadChat(id, true);
+});
+
+// ---- saved window state ---------------------------------------------------------
+
+const ui: Record<string, unknown> = boot.ui ?? {};
+const writers = new Map<string, ReturnType<typeof debounce<[unknown]>>>();
+
+/** A value saved earlier with `save`, or the fallback. */
+export function saved<T>(key: string, fallback: T): T {
+  const v = ui[key];
+  return v === undefined || v === null ? fallback : (v as T);
+}
+
+/** Keeps a value across restarts. Writes are batched per key. */
+export function save(key: string, value: unknown): void {
+  if (value === undefined || value === null) delete ui[key];
+  else ui[key] = value;
+  let writer = writers.get(key);
+  if (!writer) {
+    writer = debounce((v: unknown) => void app.saveUi(key, v).catch(() => undefined), 400);
+    writers.set(key, writer);
+  }
+  writer(value ?? null);
+}
+
+window.addEventListener("pagehide", () => {
+  for (const w of writers.values()) w.flush();
+});
+
+/** A key that belongs to the open project, so each project keeps its own layout. */
+export const projectKey = (name: string): string => `${name}:${state.project?.path ?? ""}`;

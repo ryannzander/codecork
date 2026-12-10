@@ -1,0 +1,815 @@
+/**
+ * The app behind the window: projects, chats, the Claude engine, the preview
+ * proxy and the dev server, wired together. It knows nothing about Electron or
+ * HTTP; the server hands it calls and it hands back state and events.
+ */
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { titleFrom, transcript, type Chat, type ChatEvent, type Usage } from "../core/chat";
+import type { ContentBlock } from "../core/claude/process";
+import { DevServer, hasDevScript } from "../core/devServer";
+import { clampEffort, EFFORTS, MODELS, PERMISSIONS, type Effort, type Permission } from "../core/models";
+import { listening } from "../core/net";
+import { findNextRoot, projectContext } from "../core/project";
+import { PreviewProxy } from "../core/proxy";
+import { scaffold, slug, uniqueDir } from "../core/scaffold";
+import { TaskManager, type ChatConfig, type Journal, type Settings } from "../core/tasks";
+import type { AppApi, AppState, ChatConfigPatch, DirListing, PreviewState, Queued, SendRequest, ToShell, UpdateState } from "../shell/protocol";
+import { JsonFile } from "./disk";
+import { AppEditor } from "./editor";
+import { SettingsStore, type AppSettings } from "./settings";
+import { id, samePath, Store, type ChatStore } from "./store";
+
+/** What only the surrounding program can do: Electron supplies these, a browser tab gets fallbacks. */
+export interface Platform {
+  pickFolder?: () => Promise<string | null>;
+  openExternal?: (url: string) => void;
+  reveal?: (file: string) => void;
+}
+
+export interface AppOptions {
+  /** Where settings, projects and chats are kept. */
+  dataDir: string;
+  /** The built `dist` folder: overlay.js and the stamping hook are read from it. */
+  dist: string;
+  /** `dist/stamp` when it lives somewhere else (unpacked from the app archive). */
+  stampDir?: string;
+  version: string;
+  desktop?: boolean;
+  platform?: Platform;
+  log?: (line: string) => void;
+}
+
+export interface Session {
+  root: string;
+  next: boolean;
+  proxy: PreviewProxy;
+  tasks: TaskManager;
+  editor: AppEditor;
+  chats: ChatStore;
+  /** The dev server CodeCork runs, or undefined when the user points at their own (or there is nothing to run). */
+  dev?: DevServer;
+  external?: string;
+  externalUp: boolean;
+  stamped: boolean | null;
+  /** The last lines the dev server printed. */
+  logs: string;
+  /** Which chat each turn belongs to. */
+  turns: Map<string, string>;
+  /** Cost and turn count of each chat before its running turn. */
+  bases: Map<string, { cost: number; turns: number }>;
+  queues: Map<string, { id: string; text: string; images: string[]; files?: string[] }[]>;
+}
+
+/** A named group of calls the shell can make. Methods get the call's arguments as sent. */
+export type Service = Record<string, (...args: never[]) => unknown>;
+
+const STARTER_NOTE =
+  "This project was created a moment ago from CodeCork's blank starter: Next.js App Router, TypeScript, Tailwind CSS v4, and lucide-react for icons. app/page.tsx is a placeholder to replace. Dependencies may still be installing, so the preview can trail your first edits.";
+const MAX_IMAGES = 8;
+const MAX_IMAGE_CHARS = 8_000_000;
+const MAX_TEXT = 100_000;
+const LOG_TAIL = 60_000;
+
+export class App {
+  readonly store: Store;
+  readonly settings: SettingsStore;
+  private readonly ui: JsonFile<Record<string, unknown>>;
+  private readonly sessions = new Map<string, Session>();
+  private readonly starting = new Map<string, Promise<Session>>();
+  private readonly services = new Map<string, Service>();
+  private readonly listeners = new Set<(msg: ToShell) => void>();
+  private current: string | null = null;
+  private problem: string | undefined;
+  private update: UpdateState | undefined;
+  private statePending = false;
+  private disposed = false;
+  private contexts = new Map<string, string>();
+  readonly log: (line: string) => void;
+
+  constructor(readonly opts: AppOptions) {
+    this.log = opts.log ?? (() => undefined);
+    this.store = new Store(opts.dataDir);
+    this.settings = new SettingsStore(opts.dataDir);
+    this.ui = new JsonFile<Record<string, unknown>>(path.join(opts.dataDir, "ui.json"), {}, 300);
+    this.register("app", this.api() as unknown as Service);
+  }
+
+  // ---- plumbing ---------------------------------------------------------------
+
+  register(name: string, service: Service): void {
+    this.services.set(name, service);
+  }
+
+  /** Runs one call from the shell. Throws with a message fit to show. */
+  async call(service: string, method: string, args: unknown[]): Promise<unknown> {
+    const impl = this.services.get(service);
+    const fn = impl && Object.prototype.hasOwnProperty.call(impl, method) ? impl[method] : undefined;
+    if (typeof fn !== "function") throw new Error(`Unknown call ${service}.${method}`);
+    return await (fn as (...a: unknown[]) => unknown).apply(impl, args);
+  }
+
+  /** Subscribes one window. Returns the unsubscribe. */
+  listen(fn: (msg: ToShell) => void): () => void {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+
+  private post(msg: ToShell): void {
+    for (const fn of this.listeners) fn(msg);
+  }
+
+  push(service: string, name: string, data: unknown): void {
+    this.post({ type: "push", service, name, data });
+  }
+
+  /** Sends fresh state once, after whatever is changing it has finished. */
+  pushState(): void {
+    if (this.statePending) return;
+    this.statePending = true;
+    queueMicrotask(() => {
+      this.statePending = false;
+      if (!this.disposed) this.post({ type: "state", state: this.state() });
+    });
+  }
+
+  boot(): { state: AppState; ui: Record<string, unknown> } {
+    return { state: this.state(), ui: this.ui.value };
+  }
+
+  setUpdate(update: UpdateState): void {
+    this.update = update;
+    this.pushState();
+  }
+
+  /** The open project's folder. Services use it to refuse calls made on the home screen. */
+  root(): string {
+    if (!this.current) throw new Error("No project is open");
+    return this.current;
+  }
+
+  session(): Session | undefined {
+    return this.current ? this.sessions.get(this.current) : undefined;
+  }
+
+  // ---- state ------------------------------------------------------------------
+
+  private modifierLabel(): string {
+    const m = this.settings.get().modifier;
+    const mac = process.platform === "darwin";
+    return m === "alt" ? (mac ? "⌥" : "Alt") : m === "meta" ? (mac ? "⌘" : "Win") : m === "ctrl" ? "Ctrl" : "Shift";
+  }
+
+  private preview(): AppState["preview"] {
+    const s = this.session();
+    if (!s) return { origin: "", state: "off", stamped: null };
+    if (s.dev) {
+      const state: PreviewState = s.dev.state;
+      return { origin: s.proxy.origin, state, detail: s.dev.detail, stamped: s.stamped };
+    }
+    if (!s.external) return { origin: s.proxy.origin, state: "off", detail: "This project has no dev script. Set the address of a running dev server to see a preview.", stamped: null };
+    return s.externalUp
+      ? { origin: s.proxy.origin, state: "ready", stamped: s.stamped, external: s.external }
+      : { origin: s.proxy.origin, state: "off", detail: `Nothing is answering at ${s.external}. Start your dev server, then try again.`, stamped: null, external: s.external };
+  }
+
+  state(): AppState {
+    const root = this.current;
+    const s = this.session();
+    const chats = root ? this.store.chatsFor(root) : undefined;
+    const running = (c: Chat): boolean => c.items.some((i) => i.kind === "agent" && i.state === "running");
+    const waiting = (c: Chat): boolean => c.items.some((i) => i.kind === "agent" && i.state === "running" && i.blocks.some((b) => b.type === "ask" && b.state === "pending"));
+    const queues: Record<string, Queued[]> = {};
+    for (const [chat, list] of s?.queues ?? []) if (list.length) queues[chat] = list.map((q) => ({ id: q.id, text: q.text, images: q.images.length }));
+    return {
+      version: this.opts.version,
+      platform: process.platform === "darwin" ? "mac" : process.platform === "win32" ? "win" : "linux",
+      desktop: !!this.opts.desktop,
+      project: root ? { name: path.basename(root), path: root, next: s?.next ?? !!findNextRoot(root) } : null,
+      projects: this.store
+        .recents()
+        .filter((r) => fs.existsSync(r.path))
+        .map((r) => ({
+          name: path.basename(r.path),
+          path: r.path,
+          current: !!root && samePath(r.path, root),
+          running: [...this.sessions.values()].some((x) => samePath(x.root, r.path) && x.tasks.busy > 0) || undefined,
+        })),
+      chats: chats
+        ? chats
+            .list()
+            .filter((c) => c.items.length > 0 || c.id === chats.active)
+            .map((c) => ({ id: c.id, title: c.title, updatedAt: c.updatedAt, running: running(c) || undefined, waiting: waiting(c) || undefined, cloud: c.cloud ? true : undefined }))
+        : [],
+      active: chats?.active,
+      preview: this.preview(),
+      settings: this.settings.get(),
+      models: MODELS,
+      modifier: this.modifierLabel(),
+      problem: this.problem,
+      queues,
+      rules: root ? (this.store.project(root)?.rules ?? []) : [],
+      update: this.update,
+    };
+  }
+
+  // ---- sessions ---------------------------------------------------------------
+
+  private contextFor(dir: string): string {
+    let text = this.contexts.get(dir);
+    if (text === undefined) {
+      text = projectContext(dir);
+      this.contexts.set(dir, text);
+    }
+    return text;
+  }
+
+  private engineSettings(dir: string, next: boolean): Settings {
+    const s = this.settings.get();
+    return {
+      claudeCommand: s.claudePath || "claude",
+      quickModel: s.quickModel,
+      fullModel: s.fullModel,
+      chatModel: s.model,
+      chatEffort: clampEffort(s.model, s.effort),
+      permission: s.permission,
+      quickCrop: s.quickCrop,
+      modifier: s.modifier,
+      subscriptionOnly: true,
+      projectContext: this.contextFor(dir),
+      next,
+    };
+  }
+
+  private emit(s: Session, event: ChatEvent): void {
+    s.chats.apply(event);
+    if (this.current === s.root) this.post({ type: "event", event });
+  }
+
+  /** Starts the proxy, the Claude pool and the dev server for a project. */
+  private ensureSession(dir: string): Promise<Session> {
+    const live = this.sessions.get(dir);
+    if (live) return Promise.resolve(live);
+    let starting = this.starting.get(dir);
+    if (!starting) {
+      starting = this.startSession(dir).finally(() => this.starting.delete(dir));
+      this.starting.set(dir, starting);
+    }
+    return starting;
+  }
+
+  private async startSession(dir: string): Promise<Session> {
+    const next = !!findNextRoot(dir);
+    const settings = this.settings.get();
+    const external = this.store.project(dir)?.devServerUrl?.trim() || undefined;
+    const overlayFile = path.join(this.opts.dist, "overlay.js");
+    const editor = new AppEditor(dir, (name, data) => {
+      if (this.current === dir) this.push("editor", name, data);
+    });
+    const proxy = new PreviewProxy({
+      // Port 9 (discard) until the dev server has a port: the shell shows its own waiting state meanwhile.
+      target: external ?? "http://127.0.0.1:9",
+      overlay: () => fs.readFileSync(overlayFile),
+      greeting: () => tasks.greeting(),
+    });
+    const tasks = new TaskManager({
+      editor,
+      send: (msg) => proxy.broadcast(msg),
+      log: this.log,
+      settings: () => this.engineSettings(dir, next),
+      scratch: path.join(this.opts.dataDir, "scratch"),
+      page: (url, stamped) => {
+        session.stamped = stamped;
+        if (this.current === dir) this.push("preview", "url", { url });
+        this.pushState();
+      },
+      journal: (e) => this.journal(session, e),
+    });
+    const session: Session = {
+      root: dir,
+      next,
+      proxy,
+      tasks,
+      editor,
+      chats: this.store.chatsFor(dir),
+      external,
+      externalUp: false,
+      stamped: null,
+      logs: "",
+      turns: new Map(),
+      bases: new Map(),
+      queues: new Map(),
+    };
+    proxy.on("message", (msg) => tasks.onMessage(msg));
+    await tasks.start();
+    const port = await proxy.start();
+
+    if (!external && hasDevScript(dir)) {
+      const stampDir = this.opts.stampDir ?? path.join(this.opts.dist, "stamp");
+      const preload = next && settings.stamping ? path.join(stampDir, "preload.cjs") : undefined;
+      const dev = new DevServer({ root: dir, preload, log: this.log });
+      session.dev = dev;
+      dev.on("state", (state) => {
+        if (state === "ready") proxy.setTarget(dev.url);
+        else session.stamped = null;
+        if (this.current === dir) this.push("preview", "state", { state });
+        this.pushState();
+      });
+      dev.on("log", (text) => {
+        session.logs = (session.logs + text).slice(-LOG_TAIL);
+        if (this.current === dir) this.push("preview", "log", { text });
+      });
+    }
+    this.log(`session for ${dir}: proxy on ${proxy.origin} (port ${port}) -> ${external ?? (session.dev ? "managed dev server" : "nothing")}`);
+    if (this.disposed) {
+      tasks.dispose();
+      void proxy.stop();
+      throw new Error("The app is closing");
+    }
+    this.sessions.set(dir, session);
+    return session;
+  }
+
+  private async startPreview(s: Session, restart = false): Promise<void> {
+    if (s.dev) {
+      await (restart ? s.dev.restart() : s.dev.start());
+    } else if (s.external) {
+      s.externalUp = await listening(s.external);
+      this.pushState();
+    }
+  }
+
+  private async disposeSession(dir: string): Promise<void> {
+    const s = this.sessions.get(dir);
+    if (!s) return;
+    this.sessions.delete(dir);
+    s.chats.flush();
+    s.tasks.dispose();
+    await Promise.all([s.proxy.stop(), s.dev?.stop()]).catch(() => undefined);
+  }
+
+  /** Closes background projects that have nothing running. */
+  private reap(): void {
+    for (const s of this.sessions.values()) {
+      if (s.root !== this.current && s.tasks.busy === 0 && ![...s.queues.values()].some((q) => q.length)) void this.disposeSession(s.root);
+    }
+  }
+
+  // ---- the thread ---------------------------------------------------------------
+
+  /** Turns the engine's account of a turn into chat events. */
+  private journal(s: Session, e: Journal): void {
+    if (e.type === "start") {
+      const chat = e.chat ?? s.chats.ensure().id;
+      s.turns.set(e.turn, chat);
+      const usage = s.chats.get(chat)?.usage;
+      s.bases.set(chat, { cost: usage?.cost ?? 0, turns: usage?.turns ?? 0 });
+      if (e.mode !== "chat") {
+        // A selection in the preview: the request shows up in the thread as if it had been typed there.
+        const first = (s.chats.get(chat)?.items.length ?? 0) === 0;
+        this.emit(s, { type: "user", chat, item: { kind: "user", id: `u${e.turn}`, text: e.prompt, circle: e.circle } });
+        if (first) this.emit(s, { type: "title", chat, title: titleFrom(e.prompt) });
+      }
+      this.emit(s, { type: "start", chat, turn: e.turn });
+      this.pushState();
+      return;
+    }
+    const chat = s.turns.get(e.turn);
+    if (!chat) return;
+    switch (e.type) {
+      case "end":
+        if (e.state === "failed" && /Claude Code (CLI not found|is not logged in)/.test(e.detail ?? "")) this.problem = e.detail;
+        else if (e.state === "done") this.problem = undefined;
+        this.emit(s, { type: "end", chat, turn: e.turn, state: e.state, detail: e.detail, ms: e.ms, undoable: e.undoable });
+        s.turns.delete(e.turn);
+        this.pushState();
+        // The next queued message, once the engine has let go of the turn.
+        setTimeout(() => this.drain(s, chat), 0);
+        break;
+      case "usage": {
+        const base = s.bases.get(chat) ?? { cost: 0, turns: 0 };
+        const usage: Usage = {
+          context: e.context,
+          window: e.window,
+          input: e.input,
+          output: e.output,
+          cacheRead: e.cacheRead,
+          cacheWrite: e.cacheWrite,
+          cost: base.cost + e.cost,
+          turns: base.turns + (e.final ? 1 : 0),
+        };
+        this.emit(s, { type: "usage", chat, usage });
+        break;
+      }
+      case "session":
+        this.emit(s, { type: "config", chat, session: e.session });
+        break;
+      case "ask":
+        this.emit(s, { type: "ask", chat, turn: e.turn, block: e.block });
+        this.pushState();
+        break;
+      case "answer":
+        this.emit(s, { type: "answer", chat, turn: e.turn, id: e.id, state: e.state });
+        this.pushState();
+        break;
+      case "delta":
+        this.emit(s, { type: "delta", chat, turn: e.turn, text: e.text });
+        break;
+      case "text":
+        this.emit(s, { type: "text", chat, turn: e.turn, text: e.text });
+        break;
+      case "tool":
+        this.emit(s, { type: "tool", chat, turn: e.turn, block: e.block });
+        break;
+      case "patch":
+        this.emit(s, { type: "patch", chat, turn: e.turn, id: e.id, patch: e.patch });
+        break;
+      case "todo":
+        this.emit(s, { type: "todo", chat, turn: e.turn, items: e.items });
+        break;
+      case "undone":
+        this.emit(s, { type: "undone", chat, turn: e.turn });
+        break;
+    }
+  }
+
+  private configOf(chat: Chat, plan = false): ChatConfig {
+    const s = this.settings.get();
+    const model = chat.model ?? s.model;
+    return { model, effort: clampEffort(model, chat.effort ?? s.effort), permission: plan ? "plan" : (chat.permission ?? s.permission) };
+  }
+
+  /** Hands one message to the engine. The chat must not be busy. */
+  private dispatch(s: Session, chat: Chat, text: string, images: string[], opts: { note?: string; files?: string[]; plan?: boolean } = {}): void {
+    const turn = id();
+    const first = chat.items.length === 0;
+    // Taken before the new message joins the thread: it is what a process that has not seen the chat needs.
+    const history = first ? undefined : transcript(chat);
+    const files = (opts.files ?? []).filter((f) => typeof f === "string" && s.editor.abs(f)).slice(0, 20);
+    const pointed = files.length ? `The user pointed at ${files.length === 1 ? "this file" : "these files"}: ${files.join(", ")}` : undefined;
+    const context = [opts.note, pointed].filter(Boolean).join("\n\n") || undefined;
+    this.emit(s, { type: "user", chat: chat.id, item: { kind: "user", id: `u${turn}`, text, images: images.length || undefined } });
+    if (first) this.emit(s, { type: "title", chat: chat.id, title: titleFrom(text) });
+    void this.startPreview(s);
+    void s.tasks
+      .sendChat({
+        chat: chat.id,
+        turn,
+        text,
+        images: toBlocks(images),
+        context,
+        config: this.configOf(chat, opts.plan),
+        session: chat.session,
+        transcript: history,
+        rules: this.store.project(s.root)?.rules ?? [],
+      })
+      .catch((err: Error) => this.log(`chat failed: ${err.message}`));
+  }
+
+  private drain(s: Session, chatId: string): void {
+    if (this.disposed || s.tasks.chatBusy(chatId)) return;
+    const queue = s.queues.get(chatId);
+    const next = queue?.shift();
+    const chat = s.chats.get(chatId);
+    if (!next || !chat) {
+      if (s.root !== this.current) this.reap();
+      return;
+    }
+    this.dispatch(s, chat, next.text, next.images, { files: next.files });
+    this.pushState();
+  }
+
+  private async send(req: SendRequest): Promise<{ chat: string } | { error: string }> {
+    const text = typeof req?.text === "string" ? req.text.slice(0, MAX_TEXT) : "";
+    const images = (Array.isArray(req?.images) ? req.images : []).filter((i) => typeof i === "string" && i.startsWith("data:image/") && i.length < MAX_IMAGE_CHARS).slice(0, MAX_IMAGES);
+    if (!text.trim() && images.length === 0) return { error: "Nothing to send" };
+    if (req.scratch || !this.current) return this.newProject(text, images);
+    const s = await this.ensureSession(this.current);
+    const chat = (typeof req.chat === "string" ? s.chats.get(req.chat) : undefined) ?? s.chats.ensure();
+    if (s.tasks.chatBusy(chat.id)) {
+      const queue = s.queues.get(chat.id) ?? [];
+      if (queue.length >= 20) return { error: "Too many messages are waiting" };
+      queue.push({ id: id(), text, images, files: req.files });
+      s.queues.set(chat.id, queue);
+      this.pushState();
+      return { chat: chat.id };
+    }
+    this.dispatch(s, chat, text, images, { files: req.files, plan: req.plan });
+    this.pushState();
+    return { chat: chat.id };
+  }
+
+  /** "Start from scratch": make the project, open it, and hand it the first message. */
+  private async newProject(text: string, images: string[]): Promise<{ chat: string } | { error: string }> {
+    const title = titleFrom(text).replace(/…$/, "");
+    let dir: string;
+    try {
+      dir = uniqueDir(this.settings.get().projectsFolder, slug(text));
+      scaffold(dir, title);
+    } catch (err) {
+      return { error: `Could not create the project: ${(err as Error).message}` };
+    }
+    this.log(`new project at ${dir}`);
+    const opened = await this.openProject(dir);
+    if ("error" in opened) return opened;
+    const s = await this.ensureSession(dir);
+    const chat = s.chats.ensure(true);
+    this.dispatch(s, chat, text, images, { note: STARTER_NOTE });
+    this.pushState();
+    return { chat: chat.id };
+  }
+
+  // ---- projects -----------------------------------------------------------------
+
+  async openProject(target: string): Promise<{ ok: true } | { error: string }> {
+    if (typeof target !== "string" || !target.trim()) return { error: "No folder given" };
+    const picked = path.resolve(target.replace(/^~(?=$|[\\/])/, os.homedir()));
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(picked);
+    } catch {
+      this.store.forget(picked);
+      this.pushState();
+      return { error: "That folder no longer exists" };
+    }
+    if (!stat.isDirectory()) return { error: "That is a file, not a folder" };
+    // A monorepo: work in the Next.js app inside it.
+    const dir = findNextRoot(picked) ?? picked;
+    if (this.current && samePath(this.current, dir)) return { ok: true };
+    this.store.touch(dir);
+    this.store.setLast(dir);
+    this.current = dir;
+    this.reap();
+    this.pushState();
+    try {
+      const s = await this.ensureSession(dir);
+      if (this.current === dir) void this.startPreview(s);
+    } catch (err) {
+      this.log(`failed to start ${dir}: ${(err as Error).stack ?? err}`);
+      if (this.current === dir) this.current = null;
+      this.pushState();
+      return { error: `Could not open the project: ${(err as Error).message}` };
+    }
+    this.pushState();
+    return { ok: true };
+  }
+
+  async closeProject(): Promise<void> {
+    this.current = null;
+    this.store.setLast(undefined);
+    this.reap();
+    this.pushState();
+  }
+
+  /** Reopens the project that was open last time, if it is still there. */
+  async restore(explicit?: string): Promise<void> {
+    const dir = explicit ?? this.store.last;
+    if (dir && fs.existsSync(dir)) await this.openProject(dir);
+  }
+
+  private browse(dir?: string): DirListing {
+    const at = path.resolve(typeof dir === "string" && dir ? dir.replace(/^~(?=$|[\\/])/, os.homedir()) : os.homedir());
+    let names: fs.Dirent[] = [];
+    try {
+      names = fs.readdirSync(at, { withFileTypes: true });
+    } catch {
+      /* unreadable: show it as empty */
+    }
+    const dirs = names
+      .filter((d) => d.isDirectory() && !d.name.startsWith(".") && d.name !== "node_modules")
+      .map((d) => d.name)
+      .sort((a, b) => a.localeCompare(b));
+    const parent = path.dirname(at);
+    return { path: at, parent: parent === at ? null : parent, dirs, next: !!findNextRoot(at) };
+  }
+
+  // ---- the app service ----------------------------------------------------------
+
+  private api(): AppApi {
+    const chats = (): ChatStore | undefined => (this.current ? this.store.chatsFor(this.current) : undefined);
+    return {
+      state: () => this.state(),
+      send: (req) => this.send(req),
+      stop: (chat) => {
+        const s = this.session();
+        if (!s) return;
+        // Stop means stop: what was waiting behind the turn goes too.
+        s.queues.delete(chat);
+        s.tasks.stopChat(chat);
+        this.pushState();
+      },
+      answer: (chat, ask, allow, always) => {
+        const s = this.session();
+        if (!s) return;
+        let rule: string | undefined;
+        if (allow && always) {
+          for (const item of s.chats.get(chat)?.items ?? []) {
+            if (item.kind !== "agent") continue;
+            const block = item.blocks.find((b) => b.type === "ask" && b.id === ask);
+            if (block?.type === "ask") rule = block.rule;
+          }
+          if (rule) {
+            const rules = this.store.project(s.root)?.rules ?? [];
+            if (!rules.includes(rule)) this.store.patch(s.root, { rules: [...rules, rule].slice(-200) });
+          }
+        }
+        s.tasks.answer(chat, ask, !!allow, rule);
+        this.pushState();
+      },
+      configure: (chatId, patch) => {
+        const s = this.session();
+        const chat = s?.chats.get(chatId);
+        if (!s || !chat) return;
+        const clean = cleanConfig(patch);
+        if (!clean) return;
+        const model = clean.model ?? chat.model ?? this.settings.get().model;
+        // An effort the new model does not have falls to the nearest it does.
+        const effort = clean.effort ?? chat.effort;
+        if (effort) clean.effort = clampEffort(model, effort) ?? undefined;
+        this.emit(s, { type: "config", chat: chatId, ...clean });
+      },
+      chat: (chatId) => chats()?.get(chatId) ?? null,
+      newChat: () => {
+        const store = chats();
+        if (!store) return null;
+        const chat = store.blank();
+        store.open(chat.id);
+        this.pushState();
+        return chat;
+      },
+      activate: (chatId) => {
+        const store = chats();
+        if (!store?.get(chatId) || store.active === chatId) return;
+        store.open(chatId);
+        this.pushState();
+      },
+      deleteChat: (chatId) => {
+        const s = this.session();
+        s?.queues.delete(chatId);
+        s?.tasks.closeChat(chatId);
+        chats()?.remove(chatId);
+        this.pushState();
+      },
+      renameChat: (chatId, title) => {
+        const s = this.session();
+        const clean = typeof title === "string" ? title.replace(/\s+/g, " ").trim().slice(0, 80) : "";
+        if (!s || !clean || !s.chats.get(chatId)) return;
+        this.emit(s, { type: "title", chat: chatId, title: clean });
+        this.pushState();
+      },
+      forkChat: (chatId, upto) => {
+        const store = chats();
+        const from = store?.get(chatId);
+        if (!store || !from) return null;
+        const end = upto ? from.items.findIndex((i) => i.id === upto) : -1;
+        const items = structuredClone(end >= 0 ? from.items.slice(0, end + 1) : from.items);
+        for (const item of items) {
+          if (item.kind !== "agent") continue;
+          if (item.state === "running") item.state = "stopped";
+          item.undoable = false;
+        }
+        const now = Date.now();
+        // No session: the copy starts a process of its own and is told the story so far.
+        const copy: Chat = { id: id(), title: `${from.title.replace(/ \(copy\)$/, "")} (copy)`.slice(0, 80), createdAt: now, updatedAt: now, items, model: from.model, effort: from.effort, permission: from.permission };
+        store.add(copy);
+        store.open(copy.id);
+        this.pushState();
+        return copy;
+      },
+      exportChat: (chatId) => {
+        const chat = chats()?.get(chatId);
+        return chat ? toMarkdown(chat) : "";
+      },
+      unqueue: (chatId, queued) => {
+        const s = this.session();
+        const queue = s?.queues.get(chatId);
+        if (!s || !queue) return;
+        s.queues.set(chatId, queue.filter((q) => q.id !== queued));
+        this.pushState();
+      },
+      undo: async (turn) => (await this.session()?.tasks.undo(turn)) ?? false,
+      openProject: (target) => this.openProject(target),
+      closeProject: () => this.closeProject(),
+      forgetProject: (target) => {
+        if (typeof target !== "string") return;
+        if (this.current && samePath(this.current, target)) void this.closeProject();
+        this.store.forget(target);
+        this.pushState();
+      },
+      pickFolder: async () => (await this.opts.platform?.pickFolder?.()) ?? null,
+      browse: (dir) => this.browse(dir),
+      restartPreview: async () => {
+        const s = this.session();
+        if (s) await this.startPreview(s, true);
+      },
+      setDevServer: async (url) => {
+        const root = this.current;
+        if (!root) return;
+        const clean = typeof url === "string" ? url.trim() : "";
+        if (clean && !/^https?:\/\/[^\s/]+/i.test(clean)) throw new Error("Use an address like http://localhost:3000");
+        this.store.patch(root, { devServerUrl: clean || undefined });
+        // Managed and external servers are wired differently: start the project over with the new choice.
+        const s = this.sessions.get(root);
+        if (s && s.tasks.busy > 0) throw new Error("Wait for the running turn to finish, then try again");
+        await this.disposeSession(root);
+        if (this.current === root) {
+          const fresh = await this.ensureSession(root);
+          void this.startPreview(fresh);
+        }
+        this.pushState();
+      },
+      openExternal: (target) => {
+        if (typeof target !== "string") return;
+        const s = this.session();
+        const url = /^https?:\/\//i.test(target) ? target : s ? s.proxy.origin + (target.startsWith("/") ? target : "/") : "";
+        if (url) this.opts.platform?.openExternal?.(url);
+      },
+      reveal: (file) => {
+        const s = this.session();
+        const full = s && typeof file === "string" ? s.editor.abs(file) : null;
+        if (full) this.opts.platform?.reveal?.(full);
+      },
+      settings: (patch) => {
+        const changed = this.settings.update(patch);
+        if (changed.length === 0) return;
+        const engine = changed.some((k) => ["claudePath", "model", "effort", "permission", "quickModel", "fullModel"].includes(k));
+        const overlay = changed.some((k) => k === "modifier" || k === "quickCrop");
+        for (const s of this.sessions.values()) {
+          if (engine) s.tasks.refresh();
+          if (overlay) for (const msg of s.tasks.greeting()) s.proxy.broadcast(msg);
+        }
+        if (changed.includes("claudePath")) this.problem = undefined;
+        this.pushState();
+      },
+      removeRule: (rule) => {
+        const root = this.current;
+        if (!root) return;
+        this.store.patch(root, { rules: (this.store.project(root)?.rules ?? []).filter((r) => r !== rule) });
+        this.pushState();
+      },
+      saveUi: (key, value) => {
+        if (typeof key !== "string" || key.length > 200) return;
+        if (value === undefined || value === null) delete this.ui.value[key];
+        else {
+          if (JSON.stringify(value).length > 200_000) return;
+          this.ui.value[key] = value;
+        }
+        this.ui.save();
+      },
+      restartClaude: () => {
+        this.problem = undefined;
+        for (const s of this.sessions.values()) s.tasks.refresh();
+        this.pushState();
+      },
+    };
+  }
+
+  /** Saves everything and stops every child process. */
+  async dispose(): Promise<void> {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.store.flush();
+    this.ui.flush();
+    await Promise.all([...this.sessions.keys()].map((dir) => this.disposeSession(dir)));
+    this.store.flush();
+    this.listeners.clear();
+  }
+}
+
+function toBlocks(images: string[]): ContentBlock[] {
+  return images.flatMap((url) => {
+    const m = /^data:(image\/[\w.+-]+);base64,(.+)$/.exec(url);
+    return m ? [{ type: "image" as const, source: { type: "base64" as const, media_type: m[1]!, data: m[2]! } }] : [];
+  });
+}
+
+function cleanConfig(patch: ChatConfigPatch): ChatConfigPatch | null {
+  if (!patch || typeof patch !== "object") return null;
+  const out: ChatConfigPatch = {};
+  if (typeof patch.model === "string" && patch.model.trim() && patch.model.length <= 80) out.model = patch.model.trim();
+  if (typeof patch.effort === "string" && EFFORTS.includes(patch.effort as Effort)) out.effort = patch.effort;
+  if (typeof patch.permission === "string" && PERMISSIONS.includes(patch.permission as Permission)) out.permission = patch.permission;
+  return Object.keys(out).length ? out : null;
+}
+
+/** A chat as a document someone could read or paste somewhere. */
+export function toMarkdown(chat: Chat): string {
+  const out: string[] = [`# ${chat.title}`, ""];
+  for (const item of chat.items) {
+    if (item.kind === "user") {
+      out.push(`**You**${item.circle ? ` (selected ${item.circle.label})` : ""}`, "", item.text, "");
+      continue;
+    }
+    out.push("**CodeCork**", "");
+    for (const b of item.blocks) {
+      if (b.type === "text") out.push(b.text, "");
+      else if (b.type === "tool") out.push(`- ${b.label}${b.file && !b.label.includes(b.file) ? ` \`${b.file}\`` : ""}${b.added || b.removed ? ` (+${b.added ?? 0} −${b.removed ?? 0})` : ""}`);
+      else if (b.type === "todo") out.push(...b.items.map((t) => `- [${t.status === "done" ? "x" : " "}] ${t.text}`), "");
+      else if (b.type === "ask") out.push(`- ${b.title}: \`${b.detail}\` (${b.state})`);
+    }
+    if (item.state === "failed" && item.detail) out.push("", `> ${item.detail}`);
+    out.push("");
+  }
+  return out.join("\n").replace(/\n{3,}/g, "\n\n");
+}

@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- CodeCork: a cork-coloured ring on a dark tile, with the cork itself popped out of the gap. -->
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#232329"/>
+      <stop offset="1" stop-color="#0c0c0e"/>
+    </linearGradient>
+    <linearGradient id="edge" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.16"/>
+      <stop offset="0.5" stop-color="#ffffff" stop-opacity="0.04"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.02"/>
+    </linearGradient>
+    <linearGradient id="cork" x1="312" y1="312" x2="712" y2="712" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#f3d2a2"/>
+      <stop offset="0.55" stop-color="#d39f63"/>
+      <stop offset="1" stop-color="#a86f3c"/>
+    </linearGradient>
+    <radialGradient id="dot" cx="0.38" cy="0.34" r="0.75">
+      <stop offset="0" stop-color="#ffe6bd"/>
+      <stop offset="1" stop-color="#e2aa68"/>
+    </radialGradient>
+  </defs>
+  <!-- The tile sits on Apple's icon grid: 824 px on a 1024 px canvas. -->
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#tile)"/>
+  <rect x="102" y="102" width="820" height="820" rx="184" fill="none" stroke="url(#edge)" stroke-width="4"/>
+  <path d="M 710.5 487.6 A 200 200 0 1 1 536.4 313.5" fill="none" stroke="url(#cork)" stroke-width="88" stroke-linecap="round"/>
+  <circle cx="676" cy="348" r="54" fill="url(#dot)"/>
+</svg>

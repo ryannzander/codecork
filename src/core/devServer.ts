@@ -22,6 +22,25 @@ export interface DevOptions {
 
 interface Events {
   state: [state: DevState, detail: string | undefined];
+  /** Raw output from the install and the dev script, as it arrives. */
+  log: [text: string];
+}
+
+/** True when the folder has a package.json with a `dev` script to run. */
+export function hasDevScript(root: string): boolean {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")) as { scripts?: Record<string, string> };
+    return typeof pkg.scripts?.dev === "string";
+  } catch {
+    return false;
+  }
+}
+
+/** The first local URL a dev server printed, e.g. Vite's "Local: http://localhost:5173/". */
+export function announcedUrl(output: string): string | null {
+  const clean = output.replace(/\u001b\[[0-9;]*m/g, "");
+  const m = /https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\]):(\d{2,5})/.exec(clean);
+  return m ? `http://localhost:${m[1]}` : null;
 }
 
 export class DevServer extends EventEmitter<Events> {
@@ -70,7 +89,7 @@ export class DevServer extends EventEmitter<Events> {
     const pm = packageManager(root);
     const stale = (): boolean => run !== this.run;
 
-    if (!fs.existsSync(path.join(root, "node_modules", "next"))) {
+    if (!fs.existsSync(path.join(root, "node_modules")) || (usesNext(root) && !fs.existsSync(path.join(root, "node_modules", "next")))) {
       this.set("installing", "Installing dependencies");
       log(`dev: ${pm} install in ${root}`);
       const code = await this.exec(`${pm} install`, {});
@@ -110,6 +129,14 @@ export class DevServer extends EventEmitter<Events> {
         if (!stale()) this.set("ready");
         return;
       }
+      // Not every dev server honours PORT: use the address it says it is on.
+      const said = announcedUrl(this.tail);
+      if (said && said !== this.url && (await listening(said, 300))) {
+        if (stale()) return;
+        this.url = said;
+        this.set("ready");
+        return;
+      }
       await new Promise((r) => setTimeout(r, 200));
     }
     if (!stale()) this.set("failed", "The dev server did not start in time");
@@ -126,7 +153,9 @@ export class DevServer extends EventEmitter<Events> {
       stdio: ["ignore", "pipe", "pipe"],
     });
     const onData = (chunk: Buffer): void => {
-      this.tail = (this.tail + chunk.toString("utf8")).slice(-4000);
+      const text = chunk.toString("utf8");
+      this.tail = (this.tail + text).slice(-4000);
+      this.emit("log", text);
     };
     child.stdout?.on("data", onData);
     child.stderr?.on("data", onData);
@@ -148,6 +177,15 @@ export class DevServer extends EventEmitter<Events> {
   private lastLine(): string {
     const lines = this.tail.split(/\r?\n/).map((l) => l.replace(/\u001b\[[0-9;]*m/g, "").trim()).filter(Boolean);
     return (lines.reverse().find((l) => /error|ERR|failed|cannot|not found/i.test(l)) ?? lines[0] ?? "no output").slice(0, 200);
+  }
+}
+
+function usesNext(root: string): boolean {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")) as { dependencies?: Record<string, string>; devDependencies?: Record<string, string> };
+    return !!(pkg.dependencies?.next ?? pkg.devDependencies?.next);
+  } catch {
+    return false;
   }
 }
 

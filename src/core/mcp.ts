@@ -73,7 +73,34 @@ export const TOOLS: ToolDef[] = [
     description: "Open a side-by-side diff of everything you changed in a file during this task. Use after a large rewrite.",
     inputSchema: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
   },
+  {
+    name: "update_plan",
+    description:
+      "Show the user your plan for this request as a short checklist, and keep it current. Call it once at the start of any task with three or more steps, then again each time a step starts or finishes. Send the whole list every time. Exactly one item should be `active` while you work.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        items: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: { text: { type: "string", description: "A few words, imperative" }, status: { type: "string", enum: ["pending", "active", "done"] } },
+            required: ["text", "status"],
+          },
+        },
+      },
+      required: ["items"],
+    },
+  },
 ];
+
+/** Answers the CLI's permission prompts. Not listed to the model as something to call itself. */
+export const APPROVE_TOOL = "approve";
+const APPROVE_DEF: ToolDef = {
+  name: APPROVE_TOOL,
+  description: "Internal: asks the user whether a tool call may run.",
+  inputSchema: { type: "object", properties: { tool_name: { type: "string" }, input: { type: "object" }, tool_use_id: { type: "string" } }, required: ["tool_name", "input"] },
+};
 
 interface Rpc {
   jsonrpc: "2.0";
@@ -168,14 +195,14 @@ export class McpServer {
       case "ping":
         return ok({});
       case "tools/list":
-        return ok({ tools: TOOLS });
+        return ok({ tools: [...TOOLS, APPROVE_DEF] });
       case "tools/call": {
         const name = String(rpc.params?.name ?? "");
         const args = (rpc.params?.arguments ?? {}) as Record<string, unknown>;
         const handler = this.sessions.get(session);
         let result: ToolResult;
         if (!handler) result = { text: "No task is attached to this session.", isError: true };
-        else if (!TOOLS.some((t) => t.name === name)) result = { text: `Unknown tool: ${name}`, isError: true };
+        else if (name !== APPROVE_TOOL && !TOOLS.some((t) => t.name === name)) result = { text: `Unknown tool: ${name}`, isError: true };
         else {
           try {
             result = await handler(name, args);

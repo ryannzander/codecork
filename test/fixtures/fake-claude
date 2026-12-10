@@ -1,22 +1,75 @@
 #!/usr/bin/env node
 /**
  * Stands in for the Claude Code CLI in tests: speaks stream-json on
- * stdin/stdout and, on the full path, calls the MCP editor tools over HTTP
- * exactly as the real CLI would. The "model" is a few canned behaviours
- * selected by a FAKE:<name> marker in the prompt.
+ * stdin/stdout and calls the MCP editor tools over HTTP exactly as the real
+ * CLI would (including the permission prompt tool). The "model" is either a
+ * canned behaviour selected by a FAKE:<name> marker in the prompt, or a list
+ * of steps given as JSON after FAKE:script.
+ *
+ * Message shapes follow Claude Code 2.1: system/init carries session_id and
+ * model, every message carries session_id, assistant messages carry usage,
+ * the result carries total_cost_usd and modelUsage, tool results come back
+ * as `user` messages, partial text as `stream_event` content_block_delta.
+ *
+ * FAKE_CLAUDE_LOG=<file> appends one JSON line per start, user message and
+ * exit, so a test can see the arguments, the input and which pids ran.
  */
 const fs = require("node:fs");
 const readline = require("node:readline");
+const { randomUUID } = require("node:crypto");
 
 const args = process.argv.slice(2);
 const flag = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
+const has = (name) => args.includes(name);
 const mcpFile = flag("--mcp-config");
 const mcpUrl = mcpFile ? Object.values(JSON.parse(fs.readFileSync(mcpFile, "utf8")).mcpServers)[0].url : null;
+const resume = flag("--resume");
+const model = flag("--model") ?? "unknown";
+const session = resume ?? randomUUID();
+const permissionTool = flag("--permission-prompt-tool");
+
+const logFile = process.env.FAKE_CLAUDE_LOG;
+const note = (event) => {
+  if (!logFile) return;
+  try {
+    fs.appendFileSync(logFile, JSON.stringify({ pid: process.pid, ...event }) + "\n");
+  } catch {
+    /* the test's folder is gone: it has stopped listening */
+  }
+};
+note({ event: "start", args, cwd: process.cwd(), session, model });
+process.on("exit", (code) => note({ event: "exit", code }));
+
 const out = (obj) => process.stdout.write(JSON.stringify(obj) + "\n");
-const say = (text) => out({ type: "assistant", message: { content: [{ type: "text", text }] } });
-const done = (result, is_error = false) => out({ type: "result", subtype: is_error ? "error" : "success", is_error, result });
+const USAGE = { input_tokens: 10, cache_creation_input_tokens: 20, cache_read_input_tokens: 30, output_tokens: 5 };
+let usage = { ...USAGE };
+let total = 0;
+let costPerTurn = 0.01;
+let contextWindow = 200000;
+let withUsage = true;
+const assistant = (content) => out({ type: "assistant", session_id: session, message: { role: "assistant", model, content, ...(withUsage ? { usage } : {}) } });
+const say = (text) => assistant([{ type: "text", text }]);
+const delta = (text) => out({ type: "stream_event", session_id: session, event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } } });
+const use = (id, name, input) => assistant([{ type: "tool_use", id, name, input }]);
+const toolResult = (id, content, is_error) => out({ type: "user", session_id: session, message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content, ...(is_error ? { is_error: true } : {}) }] } });
+const done = (result, is_error = false) => {
+  total += costPerTurn;
+  out({
+    type: "result",
+    subtype: is_error ? "error_during_execution" : "success",
+    is_error,
+    result,
+    session_id: session,
+    duration_api_ms: 1,
+    total_cost_usd: total,
+    ...(withUsage ? { usage } : {}),
+    modelUsage: { [model]: { contextWindow, costUSD: total } },
+  });
+};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 let rpcId = 0;
+let initialized = false;
 async function rpc(method, params) {
   const res = await fetch(mcpUrl, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: ++rpcId, method, params }) });
   return (await res.json()).result;
@@ -25,28 +78,120 @@ const call = async (name, a) => {
   const r = await rpc("tools/call", { name, arguments: a });
   return { text: r.content[0].text, isError: r.isError };
 };
+/** Asks the permission prompt tool, as the CLI does before a tool that is not pre-allowed. */
+const approve = async (tool_name, input, tool_use_id) => {
+  const name = (permissionTool ?? "mcp__codecork__approve").split("__").pop();
+  const r = await call(name, { tool_name, input, ...(tool_use_id === undefined ? {} : { tool_use_id }) });
+  try {
+    return JSON.parse(r.text);
+  } catch {
+    return { behavior: "deny", message: `unparseable: ${r.text}` };
+  }
+};
 
 const edit = (path, old, neu) => `<edit path="${path}">\n<old>${old}</old>\n<new>${neu}</new>\n</edit>`;
 const H1 = `className="text-4xl font-bold"`;
 let turn = 0;
 let first = "none";
+let toolSeq = 0;
 
-async function onUser(text) {
+/** Runs the steps of a FAKE:script. Returns false when the turn must not end (hang). */
+async function runSteps(steps, input, log) {
+  const fill = (s) =>
+    String(s)
+      .replace(/\{turn\}/g, String(turn))
+      .replace(/\{session\}/g, session)
+      .replace(/\{model\}/g, model)
+      .replace(/\{resumed\}/g, String(!!resume))
+      .replace(/\{effort\}/g, String(flag("--effort")))
+      .replace(/\{pid\}/g, String(process.pid))
+      .replace(/\{args\}/g, JSON.stringify(args))
+      .replace(/\{input\}/g, input)
+      .replace(/\{log\}/g, log.join("\n"));
+  for (const step of steps) {
+    if (step.say !== undefined) say(fill(step.say));
+    else if (step.delta !== undefined) delta(fill(step.delta));
+    else if (step.stream !== undefined) {
+      // What the real CLI sends with --include-partial-messages: deltas, then the whole block.
+      const text = fill(step.stream);
+      for (const part of text.match(/\S+\s*/g) ?? []) delta(part);
+      say(text);
+    } else if (step.use !== undefined) use(step.use.id ?? `tu${++toolSeq}`, step.use.name, step.use.input ?? {});
+    else if (step.result !== undefined) toolResult(step.result.id, step.result.content, step.result.is_error);
+    else if (step.bash !== undefined || step.fetch !== undefined || step.search !== undefined || step.ask !== undefined) {
+      // A built-in tool the CLI has to ask about: announce it, ask, then report what it "printed".
+      const name = step.bash !== undefined ? "Bash" : step.fetch !== undefined ? "WebFetch" : step.search !== undefined ? "WebSearch" : step.ask.tool_name;
+      const toolInput = step.bash !== undefined ? { command: step.bash } : step.fetch !== undefined ? { url: step.fetch } : step.search !== undefined ? { query: step.search } : (step.ask.input ?? {});
+      const id = step.id ?? `tu${++toolSeq}`;
+      if (!step.silent) use(id, name, toolInput);
+      await sleep(5);
+      const verdict = await approve(name, toolInput, step.noId ? undefined : id);
+      log.push(`${name}:${verdict.behavior}${verdict.message ? `:${verdict.message}` : ""}`);
+      if (step.verdict) log.push(JSON.stringify(verdict));
+      if (!step.silent) {
+        if (verdict.behavior === "allow") toolResult(id, step.output ?? `ran ${Object.values(verdict.updatedInput ?? {})[0]}`, step.fails);
+        else toolResult(id, verdict.message ?? "denied", true);
+      }
+    } else if (step.tool !== undefined) {
+      const r = await call(step.tool, step.args ?? {});
+      log.push(`${r.isError ? "ERR " : ""}${r.text}`);
+    } else if (step.plan !== undefined) log.push((await call("update_plan", { items: step.plan })).text);
+    else if (step.together !== undefined) await Promise.all(step.together.map((s) => runSteps([s], input, log)));
+    else if (step.background !== undefined) void runSteps([step.background], input, log).catch(() => undefined);
+    else if (step.sleep !== undefined) await sleep(step.sleep);
+    else if (step.raw !== undefined) process.stdout.write(step.raw + "\n");
+    else if (step.msg !== undefined) out(step.msg);
+    else if (step.usage !== undefined) usage = step.usage;
+    else if (step.noUsage !== undefined) withUsage = !step.noUsage;
+    else if (step.cost !== undefined) costPerTurn = step.cost;
+    else if (step.window !== undefined) contextWindow = step.window;
+    else if (step.stderr !== undefined) process.stderr.write(step.stderr);
+    else if (step.exit !== undefined) {
+      // Let stderr drain before going down.
+      await sleep(10);
+      process.exit(step.exit);
+    } else if (step.hang !== undefined) return false;
+    else if (step.error !== undefined) {
+      done(fill(step.error), true);
+      return false;
+    }
+  }
+  return true;
+}
+
+async function onUser(text, images) {
   turn++;
-  let kind = /FAKE:([\w-]+)/.exec(text)?.[1] ?? "retry";
+  note({ event: "user", turn, text, images });
+  // A session that is gone is noticed when the first message comes in.
+  if (resume && /^late-/.test(resume)) {
+    process.stderr.write(`No conversation found with session ID: ${resume}\n`);
+    await sleep(10);
+    process.exit(1);
+  }
+  // The newest marker wins: a transcript of earlier turns may quote older ones.
+  const at = text.lastIndexOf("FAKE:script");
+  const scripted = at >= 0 ? [null, text.slice(at + "FAKE:script".length)] : null;
+  let kind = [...text.matchAll(/FAKE:([\w-]+)/g)].pop()?.[1] ?? "retry";
   if (turn === 1) first = kind;
   // A model that keeps making the same mistake.
   if (kind === "retry" && first === "always-broken") kind = first;
 
   if (mcpUrl) {
-    await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fake", version: "0" } });
+    if (!initialized) {
+      await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fake", version: "0" } });
+      initialized = true;
+    }
     const tools = (await rpc("tools/list", {})).tools.map((t) => t.name);
     const log = [`tools:${tools.join(",")}`];
+    if (scripted) {
+      if (await runSteps(JSON.parse(scripted[1]), text, log)) done(log.join("\n"));
+      return;
+    }
     if (kind === "chat-build") {
       // What the real CLI sends with --include-partial-messages: deltas, then the whole block.
-      for (const text of ["Building ", "it."]) out({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text } } });
+      for (const part of ["Building ", "it."]) delta(part);
       say("Building it.");
-      out({ type: "assistant", message: { content: [{ type: "tool_use", id: "r1", name: "Read", input: { file_path: `${process.cwd()}/app/page.tsx` } }] } });
+      use("r1", "Read", { file_path: `${process.cwd()}/app/page.tsx` });
       log.push((await call("create_file", { path: "components/card.tsx", text: "export const Card = () => <div>card</div>;\n" })).text);
       log.push((await call("edit", { path: "app/page.tsx", old_text: "One", new_text: "Uno" })).text);
       log.push((await call("edit", { path: "app/page.tsx", old_text: "Two", new_text: "Dos" })).text);
@@ -84,6 +229,11 @@ async function onUser(text) {
     return;
   }
 
+  if (scripted) {
+    // The quick path has no tools: only the steps that write to stdout make sense here.
+    if (await runSteps(JSON.parse(scripted[1]), text, [])) done("ok");
+    return;
+  }
   if (kind === "red") say(edit("app/page.tsx", H1, `className="text-4xl font-bold text-red-600"`));
   else if (kind === "fenced") say("```\n" + edit("app/page.tsx", "Edit what you see", "Hello") + "\n```");
   else if (kind === "bad-then-good") say(turn === 1 ? edit("app/page.tsx", "this text is not in the file", "x") : edit("app/page.tsx", "One", "Uno"));
@@ -98,13 +248,24 @@ async function onUser(text) {
   done("ok");
 }
 
-out({ type: "system", subtype: "boot", args });
+// A session id the CLI does not know: it says so and exits before reading anything.
+if (resume && /^(bad|gone)-/.test(resume)) {
+  process.stderr.write(`No conversation found with session ID: ${resume}\n`);
+  process.exit(1);
+}
+
+out({ type: "system", subtype: "init", session_id: session, model, cwd: process.cwd(), tools: (flag("--tools") ?? "").split(",").filter(Boolean), args, partial: has("--include-partial-messages") });
 const rl = readline.createInterface({ input: process.stdin });
 let chain = Promise.resolve();
 rl.on("line", (line) => {
   if (!line.trim()) return;
   const msg = JSON.parse(line);
   const text = msg.message.content.map((b) => b.text ?? "").join("\n");
-  chain = chain.then(() => onUser(text)).catch((err) => done(String(err), true));
+  const images = msg.message.content.filter((b) => b.type === "image").length;
+  chain = chain.then(() => onUser(text, images)).catch((err) => done(String(err), true));
 });
-rl.on("close", () => chain.then(() => process.exit(0)));
+// Stdin closing is the host letting go: finish what is in flight, but never outlive it by long.
+rl.on("close", () => {
+  setTimeout(() => process.exit(0), 1500);
+  chain.then(() => process.exit(0));
+});

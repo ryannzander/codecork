@@ -1,5 +1,7 @@
 /** Just enough Markdown for an agent's replies. Everything is escaped first; no raw HTML passes through. */
 
+const COPY = `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="5.5" width="7.5" height="7.5" rx="1.5"/><path d="M10.5 5.5V4.25A1.25 1.25 0 0 0 9.25 3h-5A1.25 1.25 0 0 0 3 4.25v5A1.25 1.25 0 0 0 4.25 10.5H5.5"/></svg>`;
+
 const esc = (s: string): string => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 function inline(text: string): string {
@@ -38,7 +40,34 @@ export function markdown(source: string): string {
       flushList();
       const code: string[] = [];
       for (i++; i < lines.length && !/^```/.test(lines[i]!.trim()); i++) code.push(lines[i]!);
-      html.push(`<pre><code>${esc(code.join("\n"))}</code></pre>`);
+      html.push(`<pre><code>${esc(code.join("\n"))}</code><button class="copy-code" type="button" title="Copy" aria-label="Copy code">${COPY}</button></pre>`);
+      continue;
+    }
+    // A table: a row of cells, then a row of dashes.
+    if (line.includes("|") && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(lines[i + 1]!)) {
+      flushPara();
+      flushList();
+      const cells = (row: string): string[] => row.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+      const head = cells(line);
+      const rows: string[][] = [];
+      for (i += 2; i < lines.length && lines[i]!.includes("|") && lines[i]!.trim() !== ""; i++) rows.push(cells(lines[i]!));
+      i--;
+      html.push(`<table><thead><tr>${head.map((c) => `<th>${inline(c)}</th>`).join("")}</tr></thead><tbody>${rows.map((r) => `<tr>${head.map((_h, j) => `<td>${inline(r[j] ?? "")}</td>`).join("")}</tr>`).join("")}</tbody></table>`);
+      continue;
+    }
+    if (/^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(line)) {
+      flushPara();
+      flushList();
+      html.push("<hr>");
+      continue;
+    }
+    const quote = /^\s*>\s?(.*)$/.exec(line);
+    if (quote) {
+      flushPara();
+      flushList();
+      const body: string[] = [quote[1]!];
+      for (; i + 1 < lines.length && /^\s*>/.test(lines[i + 1]!); i++) body.push(lines[i + 1]!.replace(/^\s*>\s?/, ""));
+      html.push(`<blockquote>${body.map(inline).join("<br>")}</blockquote>`);
       continue;
     }
     const heading = /^(#{1,4})\s+(.*)$/.exec(line);

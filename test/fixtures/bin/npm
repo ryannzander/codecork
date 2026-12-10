@@ -1,0 +1,56 @@
+#!/usr/bin/env node
+/**
+ * Stands in for npm in tests, so starting a project's dev server never reaches
+ * the network. What it does is steered by small files in the project folder:
+ *   .npm-fail   `npm install` prints an error and exits 1
+ *   .dev-mode   "ok" (default): serve on $PORT; "other-port": serve somewhere else and say where;
+ *               "crash": print an error and exit 1; "silent": run but never listen
+ * It appends what it was asked to .npm-log and writes the dev server's pid to .dev-pid.
+ */
+const fs = require("node:fs");
+const http = require("node:http");
+
+const args = process.argv.slice(2);
+const read = (f) => {
+  try {
+    return fs.readFileSync(f, "utf8").trim();
+  } catch {
+    return null;
+  }
+};
+fs.appendFileSync(".npm-log", `${args.join(" ")} PORT=${process.env.PORT ?? ""} NODE_OPTIONS=${process.env.NODE_OPTIONS ?? ""}\n`);
+
+if (args[0] === "install") {
+  if (read(".npm-fail") !== null) {
+    console.error("npm ERR! code E404\nnpm ERR! 404 Not Found - GET https://registry.npmjs.org/nope");
+    process.exit(1);
+  }
+  fs.mkdirSync("node_modules/next", { recursive: true });
+  console.log("added 1 package in 1s");
+  process.exit(0);
+}
+
+if (args[0] === "run" && args[1] === "dev") {
+  fs.writeFileSync(".dev-pid", String(process.pid));
+  const mode = read(".dev-mode") ?? "ok";
+  if (mode === "crash") {
+    console.error("Error: Cannot find module 'next'");
+    process.exit(1);
+  }
+  if (mode === "silent") {
+    console.log("thinking about it");
+    setInterval(() => undefined, 1000);
+  } else {
+    const server = http.createServer((req, res) => {
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end("<html><head></head><body>dev</body></html>");
+    });
+    server.listen(mode === "other-port" ? 0 : Number(process.env.PORT), "127.0.0.1", () => {
+      console.log(`  \u001b[32m➜\u001b[0m  Local:   http://localhost:${server.address().port}/`);
+    });
+  }
+  process.on("SIGTERM", () => process.exit(0));
+} else if (args[0] !== "install") {
+  console.error(`fake npm: unknown command ${args.join(" ")}`);
+  process.exit(1);
+}

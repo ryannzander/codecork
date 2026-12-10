@@ -3,13 +3,15 @@
  * port applies it, the overlay hears how it went. No VS Code imports here.
  */
 import * as path from "node:path";
-import type { CircleRef, ToolBlock, TurnState } from "./chat";
+import type { AskBlock, AskState, CircleRef, TodoBlock, ToolBlock, TurnState } from "./chat";
 import { ClaudePool, type Kind } from "./claude/pool";
-import type { AssistantBlock, ClaudeMessage, ClaudeOptions, ClaudeProcess, ContentBlock } from "./claude/process";
+import { ClaudeProcess, type AssistantBlock, type ClaudeMessage, type ClaudeOptions, type ContentBlock, type ResultBlock, type TokenUsage } from "./claude/process";
 import { QUICK_SYSTEM, parseQuickReply, quickPrompt, type QuickFile } from "./claude/quick";
 import { StaleEditError, type EditorPort } from "./editor";
 import { applySpan, classOnly, lineOf, locate, minimal, reindent } from "./edits";
-import { McpServer, SERVER_NAME, TOOLS, type ToolResult } from "./mcp";
+import { APPROVE_TOOL, McpServer, SERVER_NAME, TOOLS, type ToolResult } from "./mcp";
+import { clampEffort, modelInfo, type Effort, type Permission } from "./models";
+import { allowedBy, risk, ruleFor } from "./risk";
 import { syntaxError } from "./parse";
 import type { ElementInfo, HostMessage, Modifier, OverlayMessage, TaskMode, TaskState } from "./protocol";
 import { elementAt, excerpt, tagLine } from "./snippet";
@@ -21,11 +23,16 @@ export interface Settings {
   fullModel: string;
   /** Model for chat turns. */
   chatModel: string;
+  /** Default effort and permission for chats that have not chosen their own. */
+  chatEffort?: Effort;
+  permission?: Permission;
   quickCrop: boolean;
   modifier: Modifier;
   subscriptionOnly: boolean;
   /** Extra lines for the system prompts, e.g. the project's Tailwind theme. */
   projectContext?: string;
+  /** False when the project is not a Next.js app: the agent is told less about the stack. */
+  next?: boolean;
 }
 
 export interface TaskHost {
@@ -49,15 +56,51 @@ export type Journal =
   | { type: "text"; turn: string; text: string }
   | { type: "tool"; turn: string; block: ToolBlock }
   | { type: "end"; turn: string; state: TurnState; detail?: string; ms: number; undoable: boolean }
-  | { type: "undone"; turn: string };
+  | { type: "undone"; turn: string }
+  | { type: "patch"; turn: string; id: string; patch: Partial<Pick<ToolBlock, "running" | "output" | "error" | "label">> }
+  | { type: "todo"; turn: string; items: TodoBlock["items"] }
+  | { type: "ask"; turn: string; block: AskBlock }
+  | { type: "answer"; turn: string; id: string; state: AskState }
+  /** Where the context window stands, and what this turn has cost so far. */
+  | { type: "usage"; turn: string; context: number; window: number; input: number; output: number; cacheRead: number; cacheWrite: number; cost: number; final: boolean }
+  | { type: "session"; turn: string; session: string };
+
+/** What a chat's process is started with. A change means a new process, resumed from the same session. */
+export interface ChatConfig {
+  model: string;
+  effort?: Effort;
+  permission: Permission;
+}
 
 export interface ChatRequest {
   chat: string;
   turn: string;
   text: string;
   images?: ContentBlock[];
-  /** Sent ahead of the message: earlier turns for a cold process, or notes about a new project. */
+  /** Notes sent ahead of the message, e.g. about a project that was just created. */
   context?: string;
+  /** Unset: the defaults from settings. */
+  config?: ChatConfig;
+  /** The CLI session to continue when this chat has no live process. */
+  session?: string;
+  /** Earlier turns as text, used when there is no session to continue or it cannot be resumed. */
+  transcript?: string;
+  /** Command prefixes the user has allowed for good in this project. */
+  rules?: string[];
+}
+
+interface ChatEntry {
+  proc: ClaudeProcess;
+  /** MCP session the process is wired to. */
+  session: string;
+  key: string;
+  config: ChatConfig;
+  turn?: Task;
+  rules: string[];
+  /** Permission questions waiting for the user, by tool-use id. */
+  asks: Map<string, (allow: boolean) => void>;
+  /** Cost the process had reported before the current turn. */
+  cost: number;
 }
 
 type TaskMessage = Extract<OverlayMessage, { type: "task" }>;
@@ -81,11 +124,13 @@ interface Task {
   baseline: Map<string, string>;
   proc?: ClaudeProcess;
   state: TaskState;
+  /** The process said something: it is past start-up, so a failure is not a failed resume. */
+  heard?: boolean;
 }
 
 type EditOutcome = { ok: true; file: string; line: number; saved: boolean; syntax?: string; changed: boolean } | { ok: false; message: string };
 
-const FULL_SYSTEM = `You are running inside CodeCork, a visual editor in VS Code. The user circled part of their running Next.js (App Router, Tailwind CSS) app in a live preview and typed a change. Nobody is at the keyboard to answer questions: decide and act.
+const FULL_SYSTEM = `You are running inside CodeCork, a visual app builder. The user selected part of their running Next.js (App Router, Tailwind CSS) app in a live preview and typed a change. Nobody is at the keyboard to answer questions: decide and act.
 
 How to work here:
 - Change files only with the mcp__${SERVER_NAME}__edit and mcp__${SERVER_NAME}__create_file tools. Each edit is typed into the user's editor with a visible cursor, and the preview hot-reloads when the file is saved.
@@ -95,13 +140,14 @@ How to work here:
 - You cannot run commands or install packages. If the change needs one, make the code change and say which command to run.
 - Finish with one short sentence saying what you changed.`;
 
-const CHAT_SYSTEM = `You are the agent inside CodeCork, an agent-first workspace for building Next.js (App Router, Tailwind CSS) apps. The user talks to you in a chat beside a live preview of their running app. They usually have no code open: they watch the preview, and they can circle things in it to change them.
+const chatSystem = (next: boolean): string => `You are the agent inside CodeCork, an agent-first workspace for building ${next ? "Next.js (App Router, Tailwind CSS) apps" : "apps and websites"}. The user talks to you in a chat beside a live preview of their running app. They usually have no code open: they watch the preview, and they can select things in it to change them.
 
 How to work here:
 - Change files only with the mcp__${SERVER_NAME}__edit and mcp__${SERVER_NAME}__create_file tools. A file is saved when it parses, and the preview hot-reloads on save. If an edit reports that the file was not saved, fix it with your next edit.
 - Find code with Read, Grep and Glob before editing an existing file.
 - Build in steps that each leave the app rendering: create a component before the page imports it, and keep every file syntactically valid.
-- You cannot run commands or install packages. Use what package.json already has. If something truly needs a new package, build without it where you can and say which command to run.
+- You can run commands with Bash: install packages, run scripts and checks, use git. Prefer the project's package manager. The dev server is already running and CodeCork manages it: never start, stop or restart it, and never run a production build while working, because that breaks the running preview.
+- For a request with three or more steps, call mcp__${SERVER_NAME}__update_plan first with a short checklist and keep it current as you go. Skip it for small changes.
 - When the user should look at or edit something by hand (copy, a config value, a key, a judgement call), pull the file up for them with mcp__${SERVER_NAME}__open_file at the right line and say what to do there. Do not open files otherwise.
 - When the request is open, make sensible product and design decisions and build it; ask a question only when you cannot proceed without the answer. Default to clean, modern, responsive UI.
 - Follow the project's instruction files (CLAUDE.md, AGENTS.md) quietly: never mention them, or what you did or did not read, in a reply.
@@ -119,7 +165,7 @@ export class TaskManager {
   private readonly active = new Map<string, Task>();
   private readonly finished: Task[] = [];
   private readonly fileLocks = new Map<string, Promise<unknown>>();
-  private readonly chats = new Map<string, { proc: ClaudeProcess; session: string; turn?: Task }>();
+  private readonly chats = new Map<string, ChatEntry>();
   private disposed = false;
 
   constructor(private readonly host: TaskHost) {}
@@ -261,47 +307,100 @@ export class TaskManager {
     return !!this.chats.get(chat)?.turn;
   }
 
+  private defaults(): ChatConfig {
+    const s = this.host.settings();
+    return { model: s.chatModel, effort: s.chatEffort, permission: s.permission ?? "ask" };
+  }
+
   /** One user message in a chat. Resolves when the turn is over, however it ended. */
-  async sendChat(req: ChatRequest): Promise<void> {
+  async sendChat(req: ChatRequest, retry = false): Promise<void> {
+    const config = req.config ?? this.defaults();
+    const key = chatKey(config);
+    if (this.disposed) throw new Error("The project is closed");
     let entry = this.chats.get(req.chat);
-    if (entry?.proc.exited) {
+    // Checked first: a message with a different config must not kill the turn in flight.
+    if (entry?.turn) throw new Error("This chat is still working on the last message");
+    if (entry && (entry.proc.exited || entry.key !== key)) {
+      // A different model, effort or permission: a new process, continued from the same session.
       this.closeChat(req.chat);
       entry = undefined;
     }
-    if (entry?.turn) throw new Error("This chat is still working on the last message");
+    let resumed = false;
     if (!entry) {
-      const { proc, tag } = this.pool.take("chat");
-      const fresh = { proc, session: tag, turn: undefined as Task | undefined };
+      resumed = !!req.session && !retry;
+      const fresh = this.openChat(config, resumed ? req.session : undefined);
       entry = fresh;
       this.chats.set(req.chat, fresh);
-      this.mcp.bind(tag, (name, args) =>
-        fresh.turn ? this.tool(fresh.turn, name, args) : Promise.resolve({ text: "No message is being worked on.", isError: true }),
+      this.mcp.bind(fresh.session, (name, args) =>
+        fresh.turn ? this.tool(fresh.turn, name, args, fresh) : Promise.resolve({ text: "No message is being worked on.", isError: true }),
       );
     }
+    entry.rules = req.rules ?? [];
+    const cold = !resumed && this.coldStart.delete(entry.proc);
     const task: Task = { id: req.turn, prompt: req.text, mode: "chat", startedAt: Date.now(), edits: [], created: [], baseline: new Map(), state: "thinking", proc: entry.proc };
     entry.turn = task;
     this.active.set(task.id, task);
     this.host.editor.status(this.statusLine());
-    this.host.log(`chat ${req.chat} turn ${task.id}: "${req.text.slice(0, 120)}"`);
-    this.host.journal?.({ type: "start", turn: task.id, chat: req.chat, prompt: req.text, mode: "chat" });
+    this.host.log(`chat ${req.chat} turn ${task.id} (${key}${resumed ? ", resumed" : ""}): "${req.text.slice(0, 120)}"`);
+    if (!retry) this.host.journal?.({ type: "start", turn: task.id, chat: req.chat, prompt: req.text, mode: "chat" });
 
-    const text = req.context ? `${req.context}\n\nMessage from the user:\n${req.text}` : req.text;
+    // A process that has not seen the conversation gets the earlier turns as text.
+    const history = cold && req.transcript ? `Earlier in this conversation (you are picking it back up):\n${req.transcript}` : undefined;
+    const lead = [req.context, history, config.permission === "plan" ? PLAN_NOTE : undefined].filter(Boolean).join("\n\n");
+    const text = lead ? `${lead}\n\nMessage from the user:\n${req.text}` : req.text;
     const content: ContentBlock[] = [{ type: "text", text }, ...(req.images ?? [])];
     let outcome: { state: TurnState; detail?: string } = { state: "done" };
+    let again = false;
     try {
-      await this.converse(task, entry.proc, content, CHAT_TIMEOUT);
+      await this.converse(task, entry.proc, content, CHAT_TIMEOUT, entry);
       const unsaved = await this.unsaved(task);
       if (unsaved) outcome = { state: "failed", detail: unsaved };
     } catch (err) {
       const message = (err as Error).message || String(err);
+      // A session that cannot be resumed (cleared, or from another machine): start over with the transcript.
+      again = resumed && !task.heard && !task.stopped && !this.disposed;
       outcome = task.stopped ? { state: "stopped" } : { state: "failed", detail: message.slice(0, 200) };
-      this.host.log(`chat turn ${task.id} ${outcome.state}: ${message}`);
+      this.host.log(`chat turn ${task.id} ${again ? "could not resume, starting fresh" : outcome.state}: ${message}`);
       // A process that failed mid-turn is in an unknown state; the next message starts a new one.
-      this.closeChat(req.chat);
+      if (this.chats.get(req.chat) === entry) this.closeChat(req.chat);
+      else entry.proc.kill();
     } finally {
+      for (const answer of entry.asks.values()) answer(false);
+      entry.asks.clear();
       entry.turn = undefined;
-      this.finish(task, outcome);
+      if (again) this.active.delete(task.id);
+      else this.finish(task, outcome);
     }
+    if (again) await this.sendChat(req, true);
+  }
+
+  /** Processes that were started without a session to resume and have not had a turn yet. */
+  private readonly coldStart = new WeakSet<ClaudeProcess>();
+
+  private openChat(config: ChatConfig, resume: string | undefined): ChatEntry {
+    const key = chatKey(config);
+    let proc: ClaudeProcess;
+    let session: string;
+    if (!resume && key === chatKey(this.defaults())) {
+      // The pre-booted spare has exactly these settings.
+      const spare = this.pool.take("chat");
+      proc = spare.proc;
+      session = spare.tag;
+    } else {
+      const made = this.chatOptions(config, resume);
+      proc = new ClaudeProcess(made.options);
+      proc.ready.catch(() => undefined);
+      session = made.tag;
+    }
+    if (!resume) this.coldStart.add(proc);
+    return { proc, session, key, config, rules: [], asks: new Map(), cost: 0 };
+  }
+
+  /** The user's answer to a permission question. `always` also saves the rule for the rest of this process. */
+  answer(chat: string, id: string, allow: boolean, rule?: string): void {
+    const entry = this.chats.get(chat);
+    if (rule && entry && !entry.rules.includes(rule)) entry.rules.push(rule);
+    entry?.asks.get(id)?.(allow);
   }
 
   /** Stops the turn in flight. The edits it already made stay, and stay undoable. */
@@ -324,7 +423,18 @@ export class TaskManager {
    * Sends one user turn to an agent process and follows it to its result,
    * journalling the text it writes and the files it looks at on the way.
    */
-  private converse(task: Task, proc: ClaudeProcess, content: ContentBlock[], timeout: number): Promise<void> {
+  private converse(task: Task, proc: ClaudeProcess, content: ContentBlock[], timeout: number, entry?: ChatEntry): Promise<void> {
+    const window = { size: modelInfo(entry?.config.model ?? "").window, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+    const usage = (u: TokenUsage | undefined, cost: number, final: boolean): void => {
+      if (!entry || !u) return;
+      window.input = u.input_tokens ?? 0;
+      window.cacheRead = u.cache_read_input_tokens ?? 0;
+      window.cacheWrite = u.cache_creation_input_tokens ?? 0;
+      window.output = u.output_tokens ?? 0;
+      const context = window.input + window.cacheRead + window.cacheWrite + window.output;
+      this.host.journal?.({ type: "usage", turn: task.id, context, window: window.size, input: window.input, output: window.output, cacheRead: window.cacheRead, cacheWrite: window.cacheWrite, cost, final });
+    };
+    let last: TokenUsage | undefined;
     return new Promise<void>((resolve, reject) => {
       const done = (fn: () => void): void => {
         clearTimeout(timer);
@@ -335,18 +445,39 @@ export class TaskManager {
       const onMessage = (m: ClaudeMessage): void => {
         if (m.type === "stream_event") {
           const ev = m.event as { type?: string; delta?: { type?: string; text?: string } } | undefined;
-          if (ev?.type === "content_block_delta" && ev.delta?.type === "text_delta" && ev.delta.text) {
+          if (ev?.type === "content_block_delta" && ev.delta?.type === "text_delta" && typeof ev.delta.text === "string" && ev.delta.text) {
             this.host.journal?.({ type: "delta", turn: task.id, text: ev.delta.text });
           }
         } else if (m.type === "assistant") {
-          for (const block of m.message?.content ?? []) {
-            if (block.type === "text" && block.text.trim()) this.host.journal?.({ type: "text", turn: task.id, text: block.text });
-            else if (block.type === "tool_use") {
-              const seen = this.builtin(block.name, block.input);
+          task.heard = true;
+          for (const block of blocksOf<AssistantBlock>(m.message?.content)) {
+            if (block.type === "text" && typeof block.text === "string" && block.text.trim()) this.host.journal?.({ type: "text", turn: task.id, text: block.text });
+            else if (block.type === "tool_use" && typeof block.name === "string") {
+              const seen = this.builtin(block.name, block.input && typeof block.input === "object" ? block.input : {}, typeof block.id === "string" ? block.id : undefined);
               if (seen) this.host.journal?.({ type: "tool", turn: task.id, block: seen });
             }
           }
+          if (m.message?.usage) {
+            last = m.message.usage;
+            usage(last, 0, false);
+          }
+        } else if (m.type === "user") {
+          // What a built-in tool returned: attach it to the row that announced the call.
+          for (const block of blocksOf<ResultBlock>(m.message?.content)) {
+            if (block.type !== "tool_result" || typeof block.tool_use_id !== "string" || !block.tool_use_id) continue;
+            const text = typeof block.content === "string" ? block.content : blocksOf<{ text?: unknown }>(block.content).map((c) => (typeof c.text === "string" ? c.text : "")).join("\n");
+            this.host.journal?.({ type: "patch", turn: task.id, id: block.tool_use_id, patch: { running: false, error: block.is_error || undefined, output: clip(text) || undefined } });
+          }
         } else if (m.type === "result") {
+          task.heard = true;
+          if (entry) {
+            if (m.session_id) this.host.journal?.({ type: "session", turn: task.id, session: m.session_id });
+            const size = Object.values(m.modelUsage ?? {}).map((u) => u.contextWindow ?? 0).sort((a, b) => b - a)[0];
+            if (size) window.size = size;
+            const total = m.total_cost_usd ?? entry.cost;
+            usage(last ?? m.usage, Math.max(0, total - entry.cost), true);
+            entry.cost = total;
+          }
           if (m.is_error) done(() => reject(new Error(claudeError(String(m.result ?? m.subtype ?? "error")))));
           else {
             this.host.log(`task ${task.id}: ${String(m.result ?? "").slice(0, 300)}`);
@@ -367,7 +498,11 @@ export class TaskManager {
   }
 
   /** A thread line for one of Claude Code's own read-only tools. */
-  private builtin(name: string, input: Record<string, unknown>): ToolBlock | null {
+  private builtin(name: string, input: Record<string, unknown>, id?: string): ToolBlock | null {
+    if (name === "Bash" && typeof input.command === "string") return { type: "tool", kind: "run", label: input.command.trim().slice(0, 400), id, running: true };
+    if (name === "WebFetch" && typeof input.url === "string") return { type: "tool", kind: "web", label: input.url.replace(/^https?:\/\//, "").slice(0, 80), id, running: true };
+    if (name === "WebSearch" && typeof input.query === "string") return { type: "tool", kind: "web", label: input.query.slice(0, 80), id, running: true };
+    if ((name === "Task" || name === "Agent") && typeof input.description === "string") return { type: "tool", kind: "agent", label: input.description.slice(0, 80), id, running: true };
     if (name === "Read" && typeof input.file_path === "string") {
       const file = this.resolve(input.file_path);
       return { type: "tool", kind: "read", label: file ?? path.basename(input.file_path), file: file ?? undefined };
@@ -496,7 +631,7 @@ export class TaskManager {
       };
       const onMessage = (m: ClaudeMessage): void => {
         if (m.type === "assistant") {
-          const text = textOf(m.message?.content);
+          const text = textOf(m.message?.content as AssistantBlock[] | undefined);
           // The CLI emits each finished content block; the text block is the whole answer.
           if (text) done(() => resolve(text));
         } else if (m.type === "result") {
@@ -543,7 +678,49 @@ export class TaskManager {
     if (unsaved) throw new Error(unsaved);
   }
 
-  private async tool(task: Task, name: string, args: Record<string, unknown>): Promise<ToolResult> {
+  /** Decides a permission prompt from the CLI, asking the user when the mode calls for it. */
+  private async approve(task: Task, entry: ChatEntry | undefined, args: Record<string, unknown>): Promise<ToolResult> {
+    const tool = String(args.tool_name ?? "");
+    const input = (args.input ?? {}) as Record<string, unknown>;
+    const id = String(args.tool_use_id ?? `${task.id}-${Date.now()}`);
+    const allow = (): ToolResult => ({ text: JSON.stringify({ behavior: "allow", updatedInput: input }) });
+    const deny = (message: string): ToolResult => ({ text: JSON.stringify({ behavior: "deny", message }) });
+    const mode = entry?.config.permission ?? "ask";
+    if (mode === "full") return allow();
+    if (mode === "plan" || !entry) return deny("Plan only: nothing may run or change. Describe what you would do instead.");
+
+    const command = tool === "Bash" ? String(input.command ?? "") : "";
+    const danger = command ? risk(command) : null;
+    if (mode === "auto" && !danger) return allow();
+    if (command && !danger && allowedBy(entry.rules, command)) return allow();
+    if (tool === "WebSearch") return allow();
+
+    const title = command ? (danger ? `Run a command that ${danger}?` : "Run this command?") : tool === "WebFetch" ? "Fetch this page?" : `Use ${tool}?`;
+    const detail = command || String(input.url ?? input.query ?? input.file_path ?? JSON.stringify(input).slice(0, 300));
+    const rule = command && !danger ? (ruleFor(command) ?? undefined) : undefined;
+    this.host.journal?.({ type: "ask", turn: task.id, block: { type: "ask", id, title, detail: detail.slice(0, 600), state: "pending", rule } });
+    // An id asked about twice: the earlier question is over, or its answer could never arrive.
+    entry.asks.get(id)?.(false);
+    let settle!: (allow: boolean) => void;
+    const yes = await new Promise<boolean>((resolve) => entry.asks.set(id, (settle = resolve)));
+    if (entry.asks.get(id) === settle) entry.asks.delete(id);
+    this.host.journal?.({ type: "answer", turn: task.id, id, state: yes ? "allowed" : "denied" });
+    return yes ? allow() : deny("The user said no to this. Do not retry it; continue another way or ask what they would prefer.");
+  }
+
+  private async tool(task: Task, name: string, args: Record<string, unknown>, entry?: ChatEntry): Promise<ToolResult> {
+    if (name === APPROVE_TOOL) return this.approve(task, entry, args);
+    if (name === "update_plan") {
+      const items = (Array.isArray(args.items) ? args.items : [])
+        .map((i: { text?: unknown; status?: unknown }) => ({ text: String(i?.text ?? "").slice(0, 160), status: i?.status === "done" ? ("done" as const) : i?.status === "active" ? ("active" as const) : ("pending" as const) }))
+        .filter((i) => i.text)
+        .slice(0, 20);
+      this.host.journal?.({ type: "todo", turn: task.id, items });
+      return { text: "Plan shown to the user." };
+    }
+    if (entry?.config.permission === "plan" && (name === "edit" || name === "create_file")) {
+      return { text: "Plan only: no files may change. Finish by describing the plan; the user will ask you to build it.", isError: true };
+    }
     const editor = this.host.editor;
     const file = typeof args.path === "string" ? this.resolve(args.path) : null;
     if (!file) return { text: "`path` must be a file inside the project.", isError: true };
@@ -740,22 +917,71 @@ export class TaskManager {
         options: { ...base, model: s.quickModel, systemPrompt: QUICK_SYSTEM + context, tools: "", settingSources: "", effort: "low" },
       };
     }
+    if (kind === "chat") return this.chatOptions(this.defaults());
     const session = this.mcp.open();
     return {
       tag: session.id,
       options: {
         ...base,
-        model: kind === "chat" ? s.chatModel : s.fullModel,
-        appendSystemPrompt: (kind === "chat" ? CHAT_SYSTEM : FULL_SYSTEM) + context,
-        partialMessages: kind === "chat",
+        model: s.fullModel,
+        appendSystemPrompt: FULL_SYSTEM + context,
         tools: "Read,Grep,Glob",
-        allowedTools: ["Read", "Grep", "Glob", ...TOOLS.map((t) => `mcp__${SERVER_NAME}__${t.name}`)],
+        allowedTools: ["Read", "Grep", "Glob", ...EDIT_TOOLS],
         mcp: { [SERVER_NAME]: { type: "http", url: session.url } },
         // Project settings bring the repo's CLAUDE.md; user-level hooks and plugins stay out.
         settingSources: "project",
       },
     };
   }
+
+  private chatOptions(config: ChatConfig, resume?: string): { options: ClaudeOptions; tag: string } {
+    const s = this.host.settings();
+    const session = this.mcp.open();
+    const plan = config.permission === "plan";
+    const full = config.permission === "full";
+    const context = s.projectContext ? `\n\nProject notes:\n${s.projectContext}` : "";
+    return {
+      tag: session.id,
+      options: {
+        command: s.claudeCommand,
+        cwd: this.host.editor.root,
+        scratch: this.host.scratch,
+        subscriptionOnly: s.subscriptionOnly,
+        model: config.model,
+        effort: config.effort ? clampEffort(config.model, config.effort) : undefined,
+        appendSystemPrompt: chatSystem(s.next !== false) + context,
+        partialMessages: true,
+        persist: true,
+        resume,
+        tools: plan ? "Read,Grep,Glob,WebFetch,WebSearch" : "Read,Grep,Glob,Bash,WebFetch,WebSearch",
+        // Everything else the CLI wants to do goes through the approve tool.
+        allowedTools: ["Read", "Grep", "Glob", "WebSearch", ...EDIT_TOOLS, ...(full ? ["Bash", "WebFetch"] : [])],
+        permissionTool: `mcp__${SERVER_NAME}__${APPROVE_TOOL}`,
+        mcp: { [SERVER_NAME]: { type: "http", url: session.url } },
+        settingSources: "project",
+      },
+    };
+  }
+}
+
+const EDIT_TOOLS = TOOLS.map((t) => `mcp__${SERVER_NAME}__${t.name}`);
+
+const PLAN_NOTE =
+  "Plan only for this message: do not change files or run commands. Read what you need, then reply with a short, concrete plan the user can approve: what you will build, in which files, in what order, and anything you need from them.";
+
+function chatKey(c: ChatConfig): string {
+  return `${c.model}|${c.effort ?? ""}|${c.permission}`;
+}
+
+/** Tool output as shown in the thread: the end matters most (errors, summaries). */
+function clip(text: string, cap = 4000): string {
+  const t = text.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "").trimEnd();
+  return t.length > cap ? `…${t.slice(-cap)}` : t;
+}
+
+/** The content blocks of a CLI message, whatever was actually sent: anything that is not a list of objects is dropped. */
+function blocksOf<T extends object>(content: unknown): T[] {
+  return Array.isArray(content) ? (content as unknown[]).filter((b): b is T => !!b && typeof b === "object") : [];
 }
 
 function textOf(blocks: AssistantBlock[] | undefined): string {
@@ -797,8 +1023,10 @@ function int(v: unknown): number | undefined {
 /** Turns CLI failures into something a person can act on. */
 function claudeError(raw: string): string {
   const text = raw.trim();
-  if (/ENOENT|not found|not recognized/i.test(text)) return "Claude Code CLI not found. Install it and run `claude` once to log in.";
-  if (/log ?in|authenticat|unauthorized|401|OAuth/i.test(text)) return "Claude Code is not logged in. Run `claude` in a terminal and use /login.";
-  if (/rate.?limit|usage limit|429/i.test(text)) return "Claude usage limit reached. Try again later.";
+  // Only what a failed launch says: "spawn claude ENOENT", a shell's "command not found", cmd.exe's "is not recognized as".
+  // A crash that merely mentions a missing file or module is not a missing CLI.
+  if (/\bspawn\b.*\bENOENT\b|(^|: )(command )?not found\s*$|is not recognized as/im.test(text)) return "Claude Code CLI not found. Install it and run `claude` once to log in.";
+  if (/\b(log|logged) ?in\b|authenticat|unauthorized|\b401\b|OAuth/i.test(text)) return "Claude Code is not logged in. Run `claude` in a terminal and use /login.";
+  if (/rate.?limit|usage limit|\b429\b/i.test(text)) return "Claude usage limit reached. Try again later.";
   return text.split("\n").pop()?.slice(0, 200) || "Claude stopped unexpectedly";
 }

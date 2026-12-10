@@ -1,0 +1,241 @@
+/**
+ * Serves the window: one HTML page with its state already in it, the shell's
+ * scripts, and a websocket for everything after that. Bound to loopback, and
+ * every request has to carry the token the page was opened with.
+ */
+import { randomBytes, timingSafeEqual } from "node:crypto";
+import * as fs from "node:fs";
+import * as http from "node:http";
+import type { AddressInfo } from "node:net";
+import * as path from "node:path";
+import { WebSocketServer, type WebSocket } from "ws";
+import type { Boot, ToHost, ToShell } from "../shell/protocol";
+import type { App } from "./app";
+
+const COOKIE = "codecork";
+/** U+2028 and U+2029 end a line in script source but not in JSON. */
+const LINE_SEPARATORS = new RegExp(`[${String.fromCharCode(0x2028)}${String.fromCharCode(0x2029)}]`, "g");
+const TYPES: Record<string, string> = {
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".map": "application/json",
+  ".json": "application/json",
+  ".wasm": "application/wasm",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".woff2": "font/woff2",
+  ".onnx": "application/octet-stream",
+  ".bin": "application/octet-stream",
+};
+
+export interface ServerOptions {
+  /** 0 picks a free port. */
+  port?: number;
+  /** Fixed token, for tests. A random one is made otherwise. */
+  token?: string;
+}
+
+export class Server {
+  readonly token: string;
+  private readonly http: http.Server;
+  private readonly wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 * 1024 });
+  private readonly shellDir: string;
+  private port = 0;
+  /** Files are read once; the bundle does not change while the app runs. */
+  private readonly cache = new Map<string, { body: Buffer; type: string }>();
+
+  constructor(
+    private readonly app: App,
+    private readonly opts: ServerOptions = {},
+  ) {
+    this.token = opts.token ?? randomBytes(24).toString("hex");
+    this.shellDir = path.join(app.opts.dist, "shell");
+    this.http = http.createServer((req, res) => this.handle(req, res));
+    this.http.on("upgrade", (req, socket, head) => {
+      if (!this.trusted(req) || !this.sameOrigin(req) || new URL(req.url ?? "/", "http://x").pathname !== "/ws") {
+        socket.destroy();
+        return;
+      }
+      this.wss.handleUpgrade(req, socket, head, (ws) => this.connect(ws));
+    });
+  }
+
+  get origin(): string {
+    return `http://127.0.0.1:${this.port}`;
+  }
+
+  /** The address to open: it carries the token once, then a cookie takes over. */
+  get url(): string {
+    return `${this.origin}/?t=${this.token}`;
+  }
+
+  listen(): Promise<number> {
+    return new Promise((resolve, reject) => {
+      this.http.once("error", reject);
+      this.http.listen(this.opts.port ?? 0, "127.0.0.1", () => {
+        this.port = (this.http.address() as AddressInfo).port;
+        resolve(this.port);
+      });
+    });
+  }
+
+  async close(): Promise<void> {
+    for (const ws of this.wss.clients) ws.terminate();
+    this.wss.close();
+    this.http.closeAllConnections?.();
+    await new Promise<void>((resolve) => this.http.close(() => resolve()));
+  }
+
+  // ---- who is asking ------------------------------------------------------------
+
+  private matches(candidate: string | undefined | null): boolean {
+    if (!candidate) return false;
+    const a = Buffer.from(candidate);
+    const b = Buffer.from(this.token);
+    return a.length === b.length && timingSafeEqual(a, b);
+  }
+
+  private trusted(req: http.IncomingMessage): boolean {
+    // The Host check stops a web page from reaching this server through a DNS name it controls.
+    const host = (req.headers.host ?? "").toLowerCase();
+    if (host !== `127.0.0.1:${this.port}` && host !== `localhost:${this.port}`) return false;
+    const cookie = /(?:^|;\s*)codecork=([\w-]+)/.exec(req.headers.cookie ?? "")?.[1];
+    return this.matches(cookie);
+  }
+
+  private sameOrigin(req: http.IncomingMessage): boolean {
+    const origin = req.headers.origin;
+    return !origin || origin === `http://127.0.0.1:${this.port}` || origin === `http://localhost:${this.port}`;
+  }
+
+  // ---- http -----------------------------------------------------------------------
+
+  private handle(req: http.IncomingMessage, res: http.ServerResponse): void {
+    const url = new URL(req.url ?? "/", "http://x");
+    const host = (req.headers.host ?? "").toLowerCase();
+    if (host !== `127.0.0.1:${this.port}` && host !== `localhost:${this.port}`) {
+      res.writeHead(403).end();
+      return;
+    }
+    if (req.method !== "GET" && req.method !== "HEAD") {
+      res.writeHead(405).end();
+      return;
+    }
+    if (url.pathname === "/" && url.searchParams.has("t")) {
+      if (!this.matches(url.searchParams.get("t"))) {
+        res.writeHead(403, { "content-type": "text/plain" }).end("This link has expired. Open CodeCork again.");
+        return;
+      }
+      // Trade the token in the address for a cookie the page's scripts cannot read.
+      res.writeHead(302, { "set-cookie": `${COOKIE}=${this.token}; Path=/; HttpOnly; SameSite=Strict`, location: "/", "cache-control": "no-store" }).end();
+      return;
+    }
+    if (!this.trusted(req)) {
+      res.writeHead(403, { "content-type": "text/plain" }).end("Open CodeCork from the app, not from this address.");
+      return;
+    }
+    if (url.pathname === "/") {
+      this.page(res);
+      return;
+    }
+    if (url.pathname.startsWith("/shell/")) {
+      this.file(res, url.pathname.slice("/shell/".length), req.method === "HEAD");
+      return;
+    }
+    res.writeHead(404).end();
+  }
+
+  private page(res: http.ServerResponse): void {
+    const boot: Boot = { ...this.app.boot(), token: "" };
+    const css = this.read("main.css");
+    // "<" is escaped so nothing in a chat title or a path can close the script tag.
+    const data = JSON.stringify(boot).replace(/</g, "\\u003c").replace(LINE_SEPARATORS, (c) => `\\u${c.charCodeAt(0).toString(16)}`);
+    const theme = boot.state.settings.theme;
+    const html = `<!doctype html>
+<html lang="en" data-theme="${theme}" data-platform="${boot.state.platform}"${boot.state.desktop ? " data-desktop" : ""}>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>CodeCork</title>
+<style>${css ? css.body.toString("utf8") : ""}</style>
+</head>
+<body>
+<div id="app"></div>
+<script>window.__BOOT__=${data}</script>
+<script type="module" src="/shell/main.js"></script>
+</body>
+</html>`;
+    res.writeHead(200, {
+      "content-type": "text/html; charset=utf-8",
+      "cache-control": "no-store",
+      "content-security-policy":
+        "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http://127.0.0.1:* http://localhost:*; media-src 'self' blob:; frame-src http://127.0.0.1:* http://localhost:*; connect-src 'self' ws://127.0.0.1:* ws://localhost:* https://huggingface.co https://*.huggingface.co https://*.hf.co https://cdn.jsdelivr.net; worker-src 'self' blob:; font-src 'self' data:",
+      "x-content-type-options": "nosniff",
+    });
+    res.end(html);
+  }
+
+  private read(rel: string): { body: Buffer; type: string } | null {
+    const hit = this.cache.get(rel);
+    if (hit) return hit;
+    const full = path.join(this.shellDir, rel);
+    if (path.relative(this.shellDir, full).startsWith("..")) return null;
+    try {
+      const entry = { body: fs.readFileSync(full), type: TYPES[path.extname(full)] ?? "application/octet-stream" };
+      // Development builds are rewritten under a running server; only cache what cannot change.
+      if (process.env.CODECORK_DEV !== "1") this.cache.set(rel, entry);
+      return entry;
+    } catch {
+      return null;
+    }
+  }
+
+  private file(res: http.ServerResponse, rel: string, head: boolean): void {
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(rel);
+    } catch {
+      res.writeHead(400).end();
+      return;
+    }
+    const entry = this.read(decoded);
+    if (!entry) {
+      res.writeHead(404).end();
+      return;
+    }
+    res.writeHead(200, { "content-type": entry.type, "content-length": entry.body.length, "cache-control": "no-cache", "x-content-type-options": "nosniff" });
+    res.end(head ? undefined : entry.body);
+  }
+
+  // ---- websocket ------------------------------------------------------------------
+
+  private connect(ws: WebSocket): void {
+    const send = (msg: ToShell): void => {
+      if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(msg));
+    };
+    const off = this.app.listen(send);
+    ws.on("close", off);
+    ws.on("error", off);
+    ws.on("message", (raw) => {
+      let msg: ToHost;
+      try {
+        msg = JSON.parse(String(raw)) as ToHost;
+      } catch {
+        return;
+      }
+      if (msg?.type !== "rpc" || typeof msg.id !== "number" || typeof msg.service !== "string" || typeof msg.method !== "string") return;
+      const args = Array.isArray(msg.args) ? msg.args : [];
+      this.app.call(msg.service, msg.method, args).then(
+        (value) => send({ type: "result", id: msg.id, ok: true, value: value === undefined ? null : value }),
+        (err: Error) => {
+          this.app.log(`${msg.service}.${msg.method} failed: ${err?.message ?? err}`);
+          send({ type: "result", id: msg.id, ok: false, error: String(err?.message ?? err).slice(0, 500) });
+        },
+      );
+    });
+    // Anything that changed while the page was loading.
+    send({ type: "state", state: this.app.state() });
+  }
+}

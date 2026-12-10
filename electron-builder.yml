@@ -1,0 +1,85 @@
+# How the desktop app is packaged. `npm run dist` builds for the machine it runs on;
+# .github/workflows/build.yml builds every platform.
+appId: dev.codecork.app
+productName: CodeCork
+copyright: Copyright © CodeCork
+
+directories:
+  output: release
+  buildResources: build
+
+# Only the built bundles ship; node_modules contributes just the production
+# dependencies (electron-updater and the terminal's native module).
+files:
+  - dist/**
+  - package.json
+  - "!dist/**/*.map"
+  # The browser-served and test builds of the same app are not part of the desktop one.
+  - "!dist/server.js"
+  - "!dist/headless.js"
+
+# Read by programs that cannot look inside the app archive:
+#  - dist/stamp is loaded by the project's own `next dev` (plain Node, via NODE_OPTIONS);
+#  - node-pty has a native library and, on macOS and Linux, a helper executable.
+asarUnpack:
+  - dist/stamp/**
+  - node_modules/@lydell/**
+
+# node-pty ships prebuilt for every platform, so there is nothing to compile.
+npmRebuild: false
+
+mac:
+  category: public.app-category.developer-tools
+  target:
+    - target: dmg
+      arch: [arm64, x64]
+    # electron-updater installs from the zip.
+    - target: zip
+      arch: [arm64, x64]
+  artifactName: ${productName}-${version}-mac-${arch}.${ext}
+  # No Developer ID yet. "-" is an ad-hoc signature: Apple Silicon refuses to start
+  # an app that has none at all. Set CSC_LINK / CSC_KEY_PASSWORD, drop this line and
+  # turn hardenedRuntime on to ship a properly signed build.
+  identity: "-"
+  hardenedRuntime: false
+  gatekeeperAssess: false
+  darkModeSupport: true
+  extendInfo:
+    NSMicrophoneUsageDescription: CodeCork uses the microphone when you dictate a message.
+    # Lets a folder be dropped on the Dock icon.
+    CFBundleDocumentTypes:
+      - CFBundleTypeName: Folder
+        CFBundleTypeRole: Viewer
+        LSHandlerRank: Alternate
+        LSItemContentTypes: [public.folder]
+
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+
+nsis:
+  # Installs for the current user without asking for administrator rights,
+  # which is also what lets updates install quietly.
+  oneClick: true
+  perMachine: false
+  artifactName: ${productName}-Setup-${version}.${ext}
+
+linux:
+  target:
+    - target: AppImage
+      arch: [x64]
+    - target: deb
+      arch: [x64]
+  category: Development
+  executableName: codecork
+  synopsis: Build apps by chatting with Claude Code
+  maintainer: CodeCork <ryannzander@users.noreply.github.com>
+  artifactName: ${productName}-${version}-linux-${arch}.${ext}
+
+# Releases are always created as drafts; a person publishes them.
+publish:
+  provider: github
+  owner: ryannzander
+  repo: codecork
+  releaseType: draft

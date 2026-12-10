@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
 import { parseQuickReply, quickPrompt } from "../../src/core/claude/quick";
 import { HtmlInjector } from "../../src/core/inject";
-import { McpServer, TOOLS } from "../../src/core/mcp";
+import { APPROVE_TOOL, McpServer, TOOLS } from "../../src/core/mcp";
 import { PreviewProxy } from "../../src/core/proxy";
 import type { OverlayMessage } from "../../src/core/protocol";
 
@@ -88,7 +88,8 @@ describe("McpServer", () => {
     expect(init.result).toMatchObject({ protocolVersion: "2025-03-26", capabilities: { tools: {} } });
     expect((await post(url, { jsonrpc: "2.0", method: "notifications/initialized" })).status).toBe(202);
     const list = await (await post(url, { jsonrpc: "2.0", id: 2, method: "tools/list" })).json();
-    expect(list.result.tools.map((t: { name: string }) => t.name)).toEqual(TOOLS.map((t) => t.name));
+    // The model's tools, plus the one the CLI itself calls to ask for permission.
+    expect(list.result.tools.map((t: { name: string }) => t.name)).toEqual([...TOOLS.map((t) => t.name), APPROVE_TOOL]);
 
     // No task attached yet.
     const early = await (await post(url, { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "edit", arguments: {} } })).json();
