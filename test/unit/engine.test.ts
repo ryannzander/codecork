@@ -1172,7 +1172,7 @@ describe("selections from the preview", () => {
     const end = await waitFor(() => e.end("q1"));
     expect(end).toMatchObject({ state: "done", undoable: true });
     expect(e.of("q1")[0]).toEqual({ type: "start", turn: "q1", prompt: "FAKE:red", mode: "quick", circle: { label: "<h1> “Edit what you see and then some …”", file: "app/page.tsx", line: 4 } });
-    expect(e.kind("q1", "tool").map((x) => x.block)).toEqual([{ type: "tool", kind: "edit", label: "app/page.tsx", file: "app/page.tsx", line: 4, added: 1, removed: 0 }]);
+    expect(e.kind("q1", "tool").map((x) => x.block)).toEqual([{ type: "tool", kind: "edit", label: "app/page.tsx", file: "app/page.tsx", line: 4, added: 1, removed: 1 }]);
     expect(await e.tasks.undo("q1")).toBe(true);
     expect(e.read("app/page.tsx")).toBe(PAGE);
   });

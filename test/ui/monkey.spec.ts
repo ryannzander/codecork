@@ -236,10 +236,11 @@ async function keyboardSettles(app: AppPage): Promise<void> {
   throw new Error(`the keyboard is not in the pane in front (${focused(last!).active}): it is on ${JSON.stringify(last!.focus)}`);
 }
 
-const shape = (s: LayoutSnap): unknown =>
+/** What must be the same after a reload. `known` leaves out tabs that were not there before (see below). */
+const shape = (s: LayoutSnap, known?: Set<string>): unknown =>
   [...s.groups]
     .sort((a, b) => a.id.localeCompare(b.id))
-    .map((g) => ({ id: g.id, tabs: tabs(g), active: g.active, focused: g.focused, gone: g.gone, box: [g.rect.x, g.rect.y, g.rect.w, g.rect.h].map((n) => Math.round(n / 2)) }));
+    .map((g) => ({ id: g.id, tabs: tabs(g).filter((t) => !known || known.has(t)), active: g.active, focused: g.focused, gone: g.gone, box: [g.rect.x, g.rect.y, g.rect.w, g.rect.h].map((n) => Math.round(n / 2)) }));
 
 test.describe("window monkey", () => {
   test.describe.configure({ mode: "parallel" });
@@ -310,7 +311,11 @@ test.describe("window monkey", () => {
           await app.reload();
           const afterReload = await app.layout();
           try {
-            expect(shape(afterReload)).toEqual(shape(before));
+            // A terminal that was hidden with its shell still running gets its tab back when the window
+            // reopens; that is meant. Nothing else may differ.
+            const extra = all(afterReload).filter((p) => !all(before).includes(p));
+            expect(extra.filter((p) => !p.startsWith("term:")), "tabs that appeared from nowhere").toEqual([]);
+            expect(shape(afterReload, new Set(all(before)))).toEqual(shape(before));
             await keyboardSettles(app);
           } catch (err) {
             done.push(`${i + 1}b. reload`);

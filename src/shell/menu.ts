@@ -70,7 +70,10 @@ export function popover(anchor: HTMLElement | { x: number; y: number }, content:
   const close = (): void => {
     if (closed) return;
     closed = true;
+    // The keyboard was in here (an item was chosen): it goes back to where it came from, not to nowhere.
+    const inside = el.contains(document.activeElement);
     el.remove();
+    if (inside && restore?.isConnected) restore.focus?.();
     window.removeEventListener("pointerdown", outside, true);
     window.removeEventListener("keydown", key, true);
     window.removeEventListener("blur", close);
@@ -142,6 +145,23 @@ export function menu(anchor: HTMLElement | { x: number; y: number }, items: Menu
   return close;
 }
 
+/** Tab and Shift+Tab go round inside a dialog instead of wandering off into the window behind it. */
+export function keepTabInside(box: HTMLElement, e: KeyboardEvent): void {
+  if (e.key !== "Tab") return;
+  const stops = [...box.querySelectorAll<HTMLElement>("button, input, select, textarea, a[href], [tabindex]")].filter((x) => !x.hasAttribute("disabled") && x.tabIndex >= 0 && x.getClientRects().length > 0);
+  if (stops.length === 0) return;
+  const first = stops[0]!;
+  const last = stops[stops.length - 1]!;
+  const at = document.activeElement;
+  if (e.shiftKey && (at === first || !box.contains(at))) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && (at === last || !box.contains(at))) {
+    e.preventDefault();
+    first.focus();
+  }
+}
+
 /** A short message at the bottom of the window. */
 export function toast(text: string, opts: { action?: string; run?: () => void; bad?: boolean; ms?: number } = {}): void {
   let host = document.querySelector<HTMLElement>(".toasts");
@@ -176,10 +196,12 @@ export interface PromptOptions {
 /** Asks for one line of text. Resolves to null when dismissed. */
 export function ask(opts: PromptOptions): Promise<string | null> {
   return new Promise((resolve) => {
-    const input = h("input", { type: "text", value: opts.value ?? "", placeholder: opts.placeholder ?? "", spellcheck: "false" });
-    const error = h("div", { class: "error" });
+    const input = h("input", { type: "text", value: opts.value ?? "", placeholder: opts.placeholder ?? "", spellcheck: "false", "aria-label": opts.title });
+    const error = h("div", { class: "error", role: "alert" });
+    const restore = document.activeElement as HTMLElement | null;
     const done = (value: string | null): void => {
       backdrop.remove();
+      if (restore?.isConnected) restore.focus?.();
       resolve(value);
     };
     const submit = (): void => {
@@ -206,6 +228,7 @@ export function ask(opts: PromptOptions): Promise<string | null> {
       if (e.key === "Enter" || e.key === "Escape") e.preventDefault();
       if (e.key === "Enter") submit();
       if (e.key === "Escape") done(null);
+      keepTabInside(box, e);
     });
     document.body.append(backdrop);
     input.focus();
@@ -216,8 +239,10 @@ export function ask(opts: PromptOptions): Promise<string | null> {
 /** Asks a yes/no question about something that cannot be undone. */
 export function confirm(title: string, detail: string, ok = "Delete"): Promise<boolean> {
   return new Promise((resolve) => {
+    const restore = document.activeElement as HTMLElement | null;
     const done = (value: boolean): void => {
       backdrop.remove();
+      if (restore?.isConnected) restore.focus?.();
       resolve(value);
     };
     const yes = h("button", { type: "button", class: "btn danger", onclick: () => done(true) }, ok);
@@ -232,6 +257,7 @@ export function confirm(title: string, detail: string, ok = "Delete"): Promise<b
     box.addEventListener("keydown", (e) => {
       e.stopPropagation();
       if (e.key === "Escape") done(false);
+      keepTabInside(box, e);
     });
     document.body.append(backdrop);
     yes.focus();

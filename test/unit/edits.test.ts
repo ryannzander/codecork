@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { applySpan, classOnly, lineOf, locate, minimal, offsetOf, reindent } from "../../src/core/edits";
+import { lineDelta } from "../../src/core/tasks";
 import { syntaxError } from "../../src/core/parse";
 import { elementAt, excerpt } from "../../src/core/snippet";
 
@@ -138,5 +139,27 @@ describe("snippet", () => {
     const big = Array.from({ length: 600 }, (_, i) => `// line ${i + 1}`).join("\n");
     const ex = excerpt(big, { startLine: 300, endLine: 310 });
     expect(ex).toMatchObject({ fromLine: 288, toLine: 322, whole: false, totalLines: 600 });
+  });
+});
+
+describe("lineDelta", () => {
+  const text = "one\ntwo\nthree\n";
+  const at = (needle: string): number => text.indexOf(needle);
+
+  it("counts a change inside a line as one line out and one in", () => {
+    expect(lineDelta(text, at("two"), at("two") + 3, "TWO")).toEqual({ added: 1, removed: 1 });
+    expect(lineDelta(text, at("two") + 3, at("two") + 3, ", again")).toEqual({ added: 1, removed: 1 });
+  });
+
+  it("counts whole lines put in or taken out without touching their neighbours", () => {
+    expect(lineDelta(text, at("two"), at("two"), "new\n")).toEqual({ added: 1, removed: 0 });
+    expect(lineDelta(text, at("two"), at("three"), "")).toEqual({ added: 0, removed: 1 });
+    expect(lineDelta(text, text.length, text.length, "four\nfive\n")).toEqual({ added: 2, removed: 0 });
+  });
+
+  it("counts a change across lines by the lines it leaves different", () => {
+    expect(lineDelta(text, at("ne"), at("hree"), "N\nT")).toEqual({ added: 2, removed: 3 });
+    expect(lineDelta(text, at("two"), at("two") + 3, "two")).toEqual({ added: 0, removed: 0 });
+    expect(lineDelta("", 0, 0, "a\nb")).toEqual({ added: 2, removed: 0 });
   });
 });

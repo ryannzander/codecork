@@ -80,7 +80,7 @@ fs.writeFileSync(
   path.join(project, "server.js"),
   `require("node:http").createServer((_q, s) => s.writeHead(200, { "content-type": "text/html" }).end("<!doctype html><html><head></head><body><h1>smoke</h1></body></html>")).listen(process.env.PORT, "127.0.0.1");\n`,
 );
-fs.writeFileSync(path.join(userData, "settings.json"), JSON.stringify({ claudePath: path.join(repo, "test/fixtures/fake-claude"), autoUpdate: false }));
+fs.writeFileSync(path.join(userData, "settings.json"), JSON.stringify({ claudePath: path.join(repo, "test/fixtures", posix ? "fake-claude" : "fake-claude.cmd"), autoUpdate: false }));
 
 /** Plays GitHub's "latest release" answer, and a page to put in a frame. */
 const feed = http.createServer((req, res) => {

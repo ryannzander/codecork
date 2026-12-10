@@ -829,7 +829,7 @@ export class TaskManager {
         this.host.journal?.({
           type: "tool",
           turn: task.id,
-          block: { type: "tool", kind: "edit", label: file, file, line, added: lineCount(span.text), removed: lineCount(removed) },
+          block: { type: "tool", kind: "edit", label: file, file, line, ...lineDelta(text, span.start, span.end, span.text) },
         });
         return { ok: true, file, line, saved: !syntax, syntax, changed: true };
       }
@@ -1024,6 +1024,21 @@ function fullDescribe(el: ElementInfo): string {
 function circleLabel(el: ElementInfo): string {
   const text = el.text.replace(/\s+/g, " ").trim();
   return text ? `<${el.tag}> “${text.length > 32 ? `${text.slice(0, 32)}…` : text}”` : `<${el.tag}>`;
+}
+
+/** Lines added and removed by replacing `text[start, end)` with `inserted`, counted the way a diff counts: a changed line is one of each. */
+export function lineDelta(text: string, start: number, end: number, inserted: string): { added: number; removed: number } {
+  if (text === "") return { added: lineCount(inserted), removed: 0 };
+  const from = text.lastIndexOf("\n", start - 1) + 1;
+  const nl = text.indexOf("\n", end);
+  const to = nl < 0 ? text.length : nl;
+  const before = text.slice(from, to).split("\n");
+  const after = (text.slice(from, start) + inserted + text.slice(end, to)).split("\n");
+  let head = 0;
+  while (head < before.length && head < after.length && before[head] === after[head]) head++;
+  let tail = 0;
+  while (tail < before.length - head && tail < after.length - head && before[before.length - 1 - tail] === after[after.length - 1 - tail]) tail++;
+  return { added: after.length - head - tail, removed: before.length - head - tail };
 }
 
 function lineCount(text: string): number {

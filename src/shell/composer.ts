@@ -436,6 +436,8 @@ export function createComposer(opts: ComposerOptions): Composer {
           {
             type: "button",
             class: `item tall${m.id === current.id ? " on" : ""}`,
+            "data-key": `model:${m.id}`,
+            "aria-current": m.id === current.id ? "true" : undefined,
             onclick: () => {
               opts.setConfig({ model: m.id });
               draw();
@@ -454,7 +456,7 @@ export function createComposer(opts: ComposerOptions): Composer {
         older.length
           ? h(
               "button",
-              { type: "button", class: "older-toggle", "aria-expanded": String(showOlder), onclick: () => { showOlder = !showOlder; draw(); } },
+              { type: "button", class: "older-toggle", "data-key": "older", "aria-expanded": String(showOlder), onclick: () => { showOlder = !showOlder; draw(); } },
               h("span", {}, "Older models"),
               h("i", { class: showOlder ? "open" : "", html: icons.chevron }),
             )
@@ -475,6 +477,7 @@ export function createComposer(opts: ComposerOptions): Composer {
                       type: "button",
                       role: "radio",
                       "aria-checked": String(e === cfg.effort),
+                      "data-key": `effort:${e}`,
                       class: e === cfg.effort ? "on" : "",
                       title: EFFORT_HINT[e],
                       onclick: () => {
@@ -490,11 +493,29 @@ export function createComposer(opts: ComposerOptions): Composer {
           efforts.includes(cfg.effort) ? h("div", { class: "effort-hint" }, EFFORT_HINT[cfg.effort]) : null,
         ),
       ];
+      // Redrawing replaces the button that was just pressed: the keyboard stays on its successor.
+      const held = (document.activeElement as HTMLElement | null)?.dataset?.key;
+      const inside = el.contains(document.activeElement);
       el.replaceChildren(...parts.filter((n): n is Node => !!n));
+      if (inside) (el.querySelector<HTMLElement>(`[data-key="${held}"]`) ?? el.querySelector<HTMLElement>(".item.on"))?.focus();
       refresh();
     };
     draw();
-    popover(modelChip, el, { align: "right", above: true });
+    // Arrow keys walk the list like any menu: up and down through everything, left and right within the effort levels.
+    el.addEventListener("keydown", (e) => {
+      if (!["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
+      const at = document.activeElement as HTMLElement | null;
+      const radios = [...el.querySelectorAll<HTMLElement>(".seg button")];
+      const sideways = e.key === "ArrowLeft" || e.key === "ArrowRight";
+      const stops = sideways ? radios : [...el.querySelectorAll<HTMLElement>("button")];
+      if (sideways && !radios.includes(at!)) return;
+      e.preventDefault();
+      const i = stops.indexOf(at!);
+      const next = e.key === "Home" ? 0 : e.key === "End" ? stops.length - 1 : (i + (e.key === "ArrowDown" || e.key === "ArrowRight" ? 1 : -1) + stops.length) % stops.length;
+      stops[next]?.focus();
+    });
+    popover(modelChip, el, { align: "right", above: true, onClose: () => document.activeElement === document.body && input.focus() });
+    el.querySelector<HTMLElement>(".item.on")?.focus({ preventScroll: true });
   }
 
   function permissionMenu(): void {
@@ -510,6 +531,8 @@ export function createComposer(opts: ComposerOptions): Composer {
         run: () => {
           opts.setConfig({ permission: p });
           refresh();
+          // Back to typing: the choice is usually made on the way to sending a message.
+          input.focus();
         },
       })),
       { above: true, cls: "wide" },
