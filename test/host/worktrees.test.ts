@@ -5,13 +5,13 @@
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Chat } from "../../src/core/chat";
 import { gitService } from "../../src/host/services/git";
 import { worktreesService, type CreateOptions, type MergePreview, type MergeResult, type NameCheck, type RemovalCheck, type WorktreeInfo, type WorktreesState } from "../../src/host/services/worktrees";
 import { places } from "../../src/host/services/worktree-paths";
 import { projectKey } from "../../src/host/store";
-import { FakeLog, script, sleep, tmp, waitFor } from "../fixtures/harness";
+import { alive, FakeLog, script, sleep, tmp, waitFor } from "../fixtures/harness";
 import { TestHost, type TestHostOptions } from "../fixtures/host";
 import { fc } from "../fixtures/prop";
 
@@ -148,22 +148,36 @@ const foldsNames = (root: string): boolean => {
   }
 };
 
+/** Set by the tests that delete folders behind the app's back: see `vanish`. */
+let emptyStays = false;
+
 /**
- * Deletes a worktree's folder behind the app's back, the way `rm -rf` in a terminal does.
+ * Deletes a worktree's folder behind the app's back, the way `rm -rf` in a terminal or the Delete key in a
+ * file manager does: what is in it first, then the folder.
  *
- * Where the app has nothing running in the folder it simply goes. On Windows a folder that a running program
- * works in cannot be deleted by anyone: everything in it goes and the empty folder stays behind until the
- * program has gone. That is what a person deleting it there is left with, so it is what the app has to cope
- * with: either way nothing of the checkout is left afterwards, which is checked here.
+ * Where nothing runs in the folder it simply goes. On Windows a folder that a running program works in cannot
+ * be deleted by anyone, and the worktrees these tests delete are open in the app, whose agents are waiting
+ * there for the next message: everything in the folder goes and the empty folder stays behind until they have
+ * gone. That is what a person deleting it there is left with, so it is what the app has to cope with. Either
+ * way nothing of the checkout is left afterwards, which is checked here.
+ *
+ * Not `fs.rmSync(dir, { recursive: true })`: that tries the folder itself first, and where Windows refuses it
+ * gives up at once with everything still in place, which is not what deleting a folder there does.
+ *
+ * With `emptyStays` the empty folder is left behind on every system, so that what the app does with one is
+ * tested everywhere and not only where Windows happens to refuse.
  */
 function vanish(dir: string): void {
-  try {
-    fs.rmSync(dir, { recursive: true, force: true });
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code ?? "";
-    if (process.platform !== "win32" || !["EBUSY", "EPERM", "ENOTEMPTY"].includes(code)) throw err;
+  for (const name of fs.readdirSync(dir)) fs.rmSync(path.join(dir, name), { recursive: true, force: true });
+  if (!emptyStays) {
+    try {
+      fs.rmdirSync(dir);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code ?? "";
+      if (process.platform !== "win32" || !["EBUSY", "EPERM", "EACCES", "ENOTEMPTY"].includes(code)) throw err;
+    }
+    if (process.platform !== "win32") expect(fs.existsSync(dir), dir).toBe(false);
   }
-  if (process.platform !== "win32") expect(fs.existsSync(dir), dir).toBe(false);
   expect(fs.existsSync(dir) ? fs.readdirSync(dir) : [], dir).toEqual([]);
 }
 
@@ -564,8 +578,10 @@ describe("several chats at once", () => {
     expect(read(b.path, "a.txt")).toBe("one\nBETA\nthree\n");
     expect(read(c.path, "a.txt")).toBe("one\ntwo\nthree\n");
     expect(read(r.root, "a.txt")).toBe("one\ntwo\nthree\n");
-    const cwds = log.users().filter((u) => u.text?.includes("ALPHA") || u.text?.includes("BETA")).map((u) => log.starts().find((x) => x.pid === u.pid)?.cwd);
-    expect(cwds.sort()).toEqual([a.path, b.path].sort());
+    // Each message went to a process in its own folder, and to no other (found by `procOf`, not by process
+    // number alone: Windows hands a finished process's number to the next one, so an earlier test's had it too).
+    expect(log.users().filter((u) => u.text?.includes("ALPHA") || u.text?.includes("BETA"))).toHaveLength(2);
+    expect([log.procOf("ALPHA")?.cwd, log.procOf("BETA")?.cwd]).toEqual([a.path, b.path]);
 
     await waitFor(() => r.item("alpha").changes === 1 && r.item("beta").changes === 1, "the change counts");
     expect(r.list().items.map((i) => i.changes)).toEqual([0, 1, 1, 0]);
@@ -760,7 +776,7 @@ describe("merging", () => {
     const asked = log.users().find((u) => u.text?.includes("git stopped on conflicts"))!;
     expect(asked.text).toContain("I started merging `main` into this branch (`clash`)");
     expect(asked.text).toContain("- a.txt\n- b.txt");
-    expect(log.starts().find((s) => s.pid === asked.pid)?.cwd).toBe(made.path);
+    expect(log.procOf("git stopped on conflicts")?.cwd).toBe(made.path);
     expect(read(made.path, "a.txt")).toContain("<<<<<<<");
     expect(g(r.root, "rev-parse", "HEAD")).toBe(mainHead);
     expect((await r.git<{ merging: boolean; files: { path: string; status: string }[] }>("refresh"))).toMatchObject({ merging: true });
@@ -977,6 +993,29 @@ describe("removing a worktree", () => {
     }, "the worktree's dev server to stop");
   });
 
+  it("has waited for the agents there to be gone, not merely told them to go", async () => {
+    // Where a folder cannot be moved or deleted while a program works in it (Windows), removing, restoring and
+    // dropping a worktree all depend on this: they end its session and then touch the folder.
+    const r = await rig();
+    const made = await r.create("leaving", { message: script([{ say: "leaving-marker" }, { hang: true }]) });
+    await waitFor(() => log.procOf("leaving-marker"), "the chat's agent");
+    await r.host.open(r.root);
+    // The chat's own agent, in the middle of its turn, and the ones kept ready for the next message.
+    const agents = log.starts().filter((s) => s.cwd === made.path).map((s) => s.pid);
+    expect(agents.filter(alive).length).toBeGreaterThan(0);
+    await r.host.app.endSession(made.path);
+    expect(agents.filter(alive)).toEqual([]);
+
+    // The same for a session the app closed by itself a moment ago, which it does without waiting.
+    const again = await r.create("leaving-too");
+    await waitFor(() => log.starts().some((s) => s.cwd === again.path), "its agents");
+    await r.host.call("closeProject");
+    expect(r.host.app.sessionAt(again.path)).toBeUndefined();
+    const more = log.starts().filter((s) => s.cwd === again.path).map((s) => s.pid);
+    await r.host.app.endSession(again.path);
+    expect(more.filter(alive)).toEqual([]);
+  });
+
   it("never removes the project itself, or a folder that is not one of its worktrees", async () => {
     const r = await rig();
     const other = repo();
@@ -989,7 +1028,19 @@ describe("removing a worktree", () => {
   });
 });
 
-describe("worktrees made or lost outside the app", () => {
+// Run twice: with a deleted folder really gone, and with only what was in it gone and the empty folder left
+// behind, which is all Windows lets anyone do to a folder a program is working in (see `vanish`).
+describe.each([
+  ["", false],
+  [", where deleting a folder in use leaves it behind empty", true],
+] as const)("worktrees made or lost outside the app%s", (_how, stays) => {
+  beforeEach(() => {
+    emptyStays = stays;
+  });
+  afterEach(() => {
+    emptyStays = false;
+  });
+
   it("lists the ones git knows, with their branch and changes", async () => {
     const r = await rig();
     const outside = outsideFolder("hand made");

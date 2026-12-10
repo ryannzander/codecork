@@ -286,10 +286,30 @@ export class TaskManager {
 
   dispose(): void {
     this.disposed = true;
-    for (const entry of this.chats.values()) entry.proc.kill();
+    const stopped = [...this.chats.values()].map((entry) => entry.proc);
+    for (const proc of stopped) proc.kill();
     this.chats.clear();
-    this.pool?.dispose();
+    this.leaving = Promise.all([...stopped.map((proc) => proc.ended), this.pool?.dispose()]);
     void this.mcp.stop();
+  }
+
+  /** The processes `dispose` stopped, until the last of them has ended. */
+  private leaving: Promise<unknown> = Promise.resolve();
+
+  /**
+   * After `dispose`: resolves once the processes it stopped have really ended. Being told to stop and being gone
+   * are a moment apart, and until a process is gone it still works in the project's folder: on Windows nobody can
+   * move or delete a folder then. One that will not go is not waited for beyond `limit`.
+   */
+  gone(limit = 4000): Promise<void> {
+    return new Promise((resolve) => {
+      const timer = setTimeout(resolve, limit);
+      timer.unref?.();
+      void this.leaving.then(() => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
   }
 
   /** Call after settings change so new processes pick them up. */

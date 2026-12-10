@@ -7,7 +7,7 @@
  * on PATH, so nothing a test does can touch the real ~/.codecork or ~/CodeCork
  * or reach the network through a package manager.
  */
-import { ChildProcess } from "node:child_process";
+import { ChildProcess, execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -123,6 +123,8 @@ export function alive(pid: number): boolean {
 export interface FakeRecord {
   pid: number;
   event: "start" | "user" | "exit";
+  /** On a start: when the process wrote it, as `Date.now()` counts. */
+  at?: number;
   args?: string[];
   cwd?: string;
   session?: string;
@@ -187,9 +189,55 @@ export class FakeLog {
     fs.rmSync(this.file, { force: true });
   }
 
-  /** Resolves once every fake process that ever started has exited. */
+  /**
+   * Resolves once every fake process that ever started has exited; fails naming the ones that have not.
+   *
+   * The system is asked whether a process with each number is running. On Windows that is not the whole answer:
+   * a finished process's number is handed to the next process that starts, within seconds when many are
+   * starting, and a long test file has started hundreds by the time it asks. So for one that still seems to be
+   * there after a moment, the system is also asked when the process with that number was created: one created
+   * after the fake CLI wrote its first line is some other program, not a fake CLI that stayed.
+   */
   async gone(timeout = 8000): Promise<void> {
-    await waitFor(() => this.pids().every((p) => !alive(p)), "fake CLI processes to exit", timeout);
+    const began = Date.now();
+    let left: FakeRecord[] = [];
+    const still = (): boolean => {
+      // The newest start under each number: whichever process had it before is gone, or this one could not have it.
+      const newest = new Map<number, FakeRecord>();
+      for (const r of this.starts()) newest.set(r.pid, r);
+      left = [...newest.values()].filter((r) => alive(r.pid));
+      if (left.length && WINDOWS && Date.now() - began > 1000) {
+        const created = createdAt();
+        if (created) left = left.filter((r) => created.has(r.pid) && !(r.at !== undefined && created.get(r.pid)! > r.at));
+      }
+      return left.length > 0;
+    };
+    try {
+      await waitFor(() => !still(), "fake CLI processes to exit", timeout);
+    } catch {
+      throw new Error(`timed out waiting for fake CLI processes to exit: ${left.map((r) => `${r.pid} in ${r.cwd}`).join(", ")}`);
+    }
+  }
+}
+
+/**
+ * Windows only: when each running process was created, by process number, in milliseconds as `Date.now()` counts
+ * them. Null when the system could not be asked, so the caller falls back on what it knew without it.
+ */
+function createdAt(): Map<number, number> | null {
+  const ask = "Get-CimInstance Win32_Process -Property ProcessId,CreationDate | ForEach-Object { if ($_.CreationDate) { '{0} {1}' -f $_.ProcessId, ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() } }";
+  try {
+    // Encoded, so that no shell or argument quoting gets to reinterpret the command.
+    const out = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(ask, "utf16le").toString("base64")], { encoding: "utf8", timeout: 10_000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
+    const found = new Map<number, number>();
+    for (const line of out.split(/\r?\n/)) {
+      const m = /^(\d+) (\d+)$/.exec(line.trim());
+      if (m) found.set(Number(m[1]), Number(m[2]));
+    }
+    // Every Windows has processes: an empty answer is a failed question.
+    return found.size ? found : null;
+  } catch {
+    return null;
   }
 }
 

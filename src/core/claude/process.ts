@@ -119,6 +119,11 @@ export class ClaudeProcess extends EventEmitter<Events> {
   exited = false;
   /** Resolves when the CLI has booted and is waiting for input. */
   readonly ready: Promise<void>;
+  /**
+   * Resolves when the process has ended, however it ended (never rejects). Until then it still works in its
+   * folder, and on Windows a folder somebody works in cannot be moved or deleted.
+   */
+  readonly ended: Promise<void>;
 
   constructor(readonly opts: ClaudeOptions) {
     super();
@@ -151,6 +156,7 @@ export class ClaudeProcess extends EventEmitter<Events> {
       this.child.once("exit", () => reject(new Error(`claude exited before it was ready: ${this.stderr.trim().slice(-400)}`)));
     });
     this.ready.catch(() => undefined);
+    this.ended = new Promise((resolve) => this.once("exit", () => resolve()));
 
     this.child.stdout.setEncoding("utf8");
     this.child.stdout.on("data", (chunk: string) => this.onData(chunk));

@@ -62,10 +62,13 @@ export class ClaudePool {
     this.spares.clear();
   }
 
-  dispose(): void {
+  /** Stops every process. The promise resolves once they have all ended. */
+  dispose(): Promise<void> {
     this.disposed = true;
-    for (const proc of this.live) proc.kill();
+    const stopped = [...this.live];
+    for (const proc of stopped) proc.kill();
     this.spares.clear();
+    return Promise.all(stopped.map((proc) => proc.ended)).then(() => undefined);
   }
 
   private spawn(kind: Kind): Spare {
