@@ -430,8 +430,16 @@ async function killTree(child: ChildProcess): Promise<void> {
   if (process.platform === "win32") {
     // taskkill walks the tree itself; /F because a console program has no polite way to be asked.
     const killer = spawn("taskkill", ["/pid", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
-    killer.once("error", () => child.kill());
-    await Promise.race([exited, new Promise((r) => setTimeout(r, 5000))]);
+    // Done when the command has ended and taskkill has been through everything it started, whichever comes last.
+    // (If taskkill cannot be run at all, the command alone is ended.)
+    const through = new Promise<void>((resolve) => {
+      killer.once("error", () => {
+        child.kill();
+        resolve();
+      });
+      killer.once("exit", () => resolve());
+    });
+    await Promise.race([Promise.all([exited, through]), new Promise((r) => setTimeout(r, 5000))]);
     return;
   }
   // Noted before anything is signalled: a tool that moved into a process group of its own would otherwise be missed.

@@ -14,13 +14,14 @@ import { fc } from "../fixtures/prop";
 const log = new FakeLog();
 const DEV_PKG = JSON.stringify({ scripts: { dev: "next dev" }, dependencies: { next: "15" } });
 
-/** A web server for a Run setting to start: port from the first argument or PORT; says where it is; notes its pid. */
+/** A web server for a Run setting to start: port from the first argument or PORT; says where it is; notes its pid before it listens. */
 const SERVER = `
 const http = require("http");
 const fs = require("fs");
 const name = process.argv[3] ?? "server";
 const server = http.createServer((req, res) => { res.writeHead(200, { "content-type": "text/html" }); res.end("<html><head></head><body><h1>" + name + " " + (process.env.GREETING ?? "") + "</h1></body></html>"); });
-server.listen(Number(process.argv[2] ?? process.env.PORT), "127.0.0.1", () => { fs.writeFileSync(name + ".pid", String(process.pid)); console.log("listening on http://localhost:" + server.address().port); });
+fs.writeFileSync(name + ".pid", String(process.pid));
+server.listen(Number(process.argv[2] ?? process.env.PORT), "127.0.0.1", () => { console.log("listening on http://localhost:" + server.address().port); });
 `;
 const PARENT = `
 const { spawn } = require("child_process");
@@ -44,7 +45,13 @@ const run = (host: TestHost): RunInfo => host.state().preview.run!;
 const set = (host: TestHost, config: unknown): Promise<{ ok?: true; error?: string }> => host.raw("run", "set", [config]) as Promise<{ ok?: true; error?: string }>;
 const ready = (host: TestHost): Promise<unknown> => waitFor(() => host.state().preview.state === "ready", "the preview to be ready", 12_000);
 const page = async (host: TestHost): Promise<string> => (await fetch(host.state().preview.origin, { headers: { accept: "text/html" } })).text();
-const pid = (root: string, name: string): number => Number(fs.readFileSync(path.join(root, name), "utf8"));
+/** The pid a command noted. It is written before the command's server listens, so it is there once the preview is ready. */
+const pid = (root: string, name: string): number => {
+  const noted = Number(fs.readFileSync(path.join(root, name), "utf8"));
+  // An empty file reads as 0, and as a pid that is this very process: never taken for the command's.
+  if (!(noted > 0)) throw new Error(`${name} holds no pid`);
+  return noted;
+};
 
 describe("the first look", () => {
   let host: TestHost;
@@ -294,7 +301,9 @@ describe("a Run setting from the window", () => {
     await ready(host);
     await sleep(300);
     expect(alive(second)).toBe(false);
-    if (fs.existsSync(path.join(root, "third.pid"))) expect(alive(pid(root, "third.pid"))).toBe(false);
+    // The third may have been stopped before it noted its pid, or just as it began to: then there is nothing to check.
+    const third = fs.existsSync(path.join(root, "third.pid")) ? Number(fs.readFileSync(path.join(root, "third.pid"), "utf8")) : 0;
+    if (third) expect(alive(third)).toBe(false);
     const last = [pid(root, "parent.pid"), pid(root, "inner.pid")];
     expect(last.every(alive)).toBe(true);
 
