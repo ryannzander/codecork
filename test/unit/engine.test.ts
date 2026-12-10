@@ -517,7 +517,8 @@ describe("permission: ask", () => {
 
   it("denies whatever is still pending when the turn ends on its own", async () => {
     // The fake asks in the background and finishes the turn without waiting for the answer.
-    const run = e.begin("ask-end", [{ background: { bash: "ls", id: "bg1", silent: true } }, { sleep: 60 }, { say: "bye" }], { config: ask });
+    // The pause is for the question to arrive before the turn ends: on a slow machine that takes more than a moment.
+    const run = e.begin("ask-end", [{ background: { bash: "ls", id: "bg1", silent: true } }, { sleep: 1000 }, { say: "bye" }], { config: ask });
     await run.done;
     expect(e.end(run.turn)).toMatchObject({ state: "done" });
     await waitFor(() => e.kind(run.turn, "answer").length === 1);

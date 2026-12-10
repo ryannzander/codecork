@@ -385,7 +385,8 @@ describe("status", () => {
     const s = await git.status();
     expect(s.truncated).toBe(true);
     expect(s.files.length).toBe(2000);
-  });
+    // Writing two thousand files takes most of a minute on a Windows build machine.
+  }, 120_000);
 });
 
 describe("original and diff", () => {
