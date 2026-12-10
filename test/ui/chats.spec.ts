@@ -331,7 +331,7 @@ test.describe("a long chat", () => {
     const { server, app } = await launch();
     const id = await talked(app, "FAKE:chat-plain seed");
     await app.page.waitForTimeout(1000);
-    app.allow(/WebSocket connection to 'ws:\/\/127\.0\.0\.1:\d+\/ws' failed/, "the host is down on purpose while its file is rewritten, and the page keeps trying to reach it");
+    app.allow(/WebSocket connection to 'ws:\/\/127\.0\.0\.1:\d+\/(__codecork\/)?ws' failed/, "the host is down on purpose while its file is rewritten, and the page and the preview keep trying to reach it");
     await server.stop();
     // Write the history straight into the app's own file, as if the chat had gone on for weeks.
     const dir = path.join(server.data, "chats");

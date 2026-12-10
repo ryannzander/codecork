@@ -17,7 +17,7 @@ import type { App } from "../../src/host/app";
 import { gitService, type GitApi } from "../../src/host/services/git";
 import { prService, type PrApi } from "../../src/host/services/pr";
 import { CARD_AFTER, CARD_BEFORE, checkRun, clearGhLog, commitId, editGh, file, FULL, GH_PROGRAM, ghDir, ghLog, ghWrites, gitIn, INJECTION, onGitHub, pull, readGh, repoObject, seed, SHA, writeGh, type GhCall, type GhState } from "../fixtures/gh";
-import { FAKE, FakeLog, tmp, WINDOWS } from "../fixtures/harness";
+import { FAKE, FakeLog, tmp, waitFor, WINDOWS } from "../fixtures/harness";
 import { fc } from "../fixtures/prop";
 
 // No identity, signing or filters from the machine running the tests.
@@ -188,6 +188,8 @@ describe.skipIf(WINDOWS)("pull requests", () => {
       const c = await pr.context();
       expect(c).toMatchObject({ ok: false, problem: "rate-limited" });
       expect(c.detail).toMatch(/request limit for this hour is used up. It resets at /);
+      // Two questions went out together and the first refusal was the answer: the other is on record a moment later.
+      await waitFor(() => ghLog(root).length === 2, "both questions to be on record");
       const asked = ghLog(root).length;
       await pr.list();
       await pr.current();

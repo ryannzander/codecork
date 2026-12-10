@@ -1357,7 +1357,9 @@ describe("submodules", () => {
 
 describe("calls from a window that cannot be trusted", () => {
   // 325 calls, and each looks at the repository afresh before answering: some fifteen hundred git processes.
-  // A call that never answers is still caught, by name, after 8 seconds of its own.
+  // A call that never answers is still caught, by name, after 30 seconds of its own: long enough that a slow
+  // machine starting a handful of git processes (the Windows runner has taken over 8 seconds for one call) is not
+  // mistaken for one that hangs.
   it("every method answers or refuses whatever it is handed, and nothing outside the worktrees folder is touched", { timeout: MANY_PROCESSES }, async () => {
     const r = await rig();
     const made = await r.create("target");
@@ -1391,7 +1393,7 @@ describe("calls from a window that cannot be trusted", () => {
     expect(methods.sort()).toEqual(Object.keys(calls).sort());
     for (const method of methods) {
       for (const args of fc.sample(calls[method]!, { numRuns: 25 })) {
-        const outcome = await Promise.race([r.wt(method, ...args).then(() => "ok", (err: unknown) => (err instanceof Error && err.message ? "refused" : `threw ${String(err)}`)), sleep(8000).then(() => "hung")]);
+        const outcome = await Promise.race([r.wt(method, ...args).then(() => "ok", (err: unknown) => (err instanceof Error && err.message ? "refused" : `threw ${String(err)}`)), sleep(30_000).then(() => "hung")]);
         expect(["ok", "refused"], `${method}(${JSON.stringify(args)}) ${outcome}`).toContain(outcome);
       }
     }
