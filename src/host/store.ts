@@ -8,6 +8,23 @@ import { JsonFile } from "./disk";
 const MAX_CHATS = 60;
 const MAX_ITEMS = 600;
 const MAX_PROJECTS = 40;
+/** Worktrees are listed under their project, so they get a limit of their own and never push a project off the list. */
+const MAX_WORKTREES = 120;
+
+/** What makes a project entry a worktree of another project. */
+export interface WorktreeLink {
+  /** The project folder it belongs to (the one shown in the list). */
+  parent: string;
+  /** The top of the working tree; the entry's own folder can be a subfolder of it in a monorepo. */
+  top: string;
+  /** The branch it is on, as last seen. */
+  branch?: string;
+  /** The branch it was started from: where "Merge" goes by default. */
+  base?: string;
+  /** CodeCork created the folder (as opposed to finding a worktree someone made in a terminal). */
+  made?: boolean;
+  createdAt: number;
+}
 
 export interface ProjectEntry {
   path: string;
@@ -16,6 +33,8 @@ export interface ProjectEntry {
   rules?: string[];
   /** The user's own dev server, when they do not want CodeCork to run one. */
   devServerUrl?: string;
+  /** Set when this folder is a git worktree of another project. */
+  worktree?: WorktreeLink;
 }
 
 interface ProjectsFile {
@@ -222,6 +241,9 @@ export class Store {
       const url = devServerAddress(p.devServerUrl);
       if (url) p.devServerUrl = url;
       else delete p.devServerUrl;
+      const w = p.worktree as Partial<WorktreeLink> | undefined;
+      // A link that is not whole is dropped: the folder is then just a project again.
+      if (w !== undefined && !(w && typeof w === "object" && typeof w.parent === "string" && typeof w.top === "string" && typeof w.createdAt === "number" && (w.branch === undefined || typeof w.branch === "string") && (w.base === undefined || typeof w.base === "string"))) delete p.worktree;
     }
     if (typeof v.last !== "string") delete v.last;
   }
@@ -250,7 +272,9 @@ export class Store {
     const v = this.projects.value;
     const existing = this.project(dir);
     const entry: ProjectEntry = { ...existing, path: existing?.path ?? path.resolve(dir), openedAt: Date.now() };
-    v.projects = [entry, ...v.projects.filter((p) => !samePath(p.path, dir))].slice(0, MAX_PROJECTS);
+    let projects = 0;
+    let worktrees = 0;
+    v.projects = [entry, ...v.projects.filter((p) => !samePath(p.path, dir))].filter((p) => (p.worktree ? ++worktrees <= MAX_WORKTREES : ++projects <= MAX_PROJECTS));
     this.projects.save();
     return entry;
   }
@@ -262,7 +286,7 @@ export class Store {
     this.projects.save();
   }
 
-  patch(dir: string, change: Partial<Pick<ProjectEntry, "rules" | "devServerUrl">>): void {
+  patch(dir: string, change: Partial<Pick<ProjectEntry, "rules" | "devServerUrl" | "worktree">>): void {
     const entry = this.project(dir);
     if (!entry) return;
     Object.assign(entry, change);
@@ -279,6 +303,15 @@ export class Store {
       this.chats.set(key, store);
     }
     return store;
+  }
+
+  /** Deletes a folder's chats for good. Only for a worktree that has been thrown away: nothing can run there again. */
+  dropChats(dir: string): void {
+    const key = projectKey(dir);
+    // Written out first, so a save that was waiting cannot bring the file back after it is deleted.
+    this.chats.get(key)?.flush();
+    this.chats.delete(key);
+    fs.rmSync(path.join(this.dataDir, "chats", `${key}.json`), { force: true });
   }
 
   flush(): void {

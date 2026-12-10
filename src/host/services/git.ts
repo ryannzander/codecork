@@ -133,9 +133,9 @@ export interface GitApi {
 
 // ---- running git -----------------------------------------------------------------
 
-const LOCAL_TIMEOUT = 20_000;
-const NETWORK_TIMEOUT = 120_000;
-const COMMIT_TIMEOUT = 120_000;
+export const LOCAL_TIMEOUT = 20_000;
+export const NETWORK_TIMEOUT = 120_000;
+export const COMMIT_TIMEOUT = 120_000;
 const MAX_OUTPUT = 16 * 1024 * 1024;
 const MAX_ORIGINAL = 2 * 1024 * 1024;
 const MAX_DIFF = 1024 * 1024;
@@ -148,7 +148,7 @@ const DEBOUNCE = 150;
 const UNIT = "\x1f";
 const RECORD = "\x1e";
 
-interface RunOptions {
+export interface RunOptions {
   cwd: string;
   input?: string;
   timeout?: number;
@@ -159,14 +159,14 @@ interface RunOptions {
   ok?: number[];
 }
 
-interface RunResult {
+export interface RunResult {
   code: number;
   stdout: Buffer;
   stderr: string;
   truncated: boolean;
 }
 
-class GitFailure extends Error {
+export class GitFailure extends Error {
   constructor(
     readonly kind: "missing" | "timeout" | "overflow" | "exit",
     readonly stdout: string,
@@ -202,7 +202,8 @@ function gitEnv(paths: boolean): NodeJS.ProcessEnv {
   };
 }
 
-function run(args: string[], opts: RunOptions): Promise<RunResult> {
+/** Runs git without a shell. Exported for the services that work in folders other than the open project (worktrees). */
+export function run(args: string[], opts: RunOptions): Promise<RunResult> {
   return new Promise((resolve, reject) => {
     const max = opts.max ?? MAX_OUTPUT;
     const dashes = args.indexOf("--");
@@ -387,7 +388,7 @@ const IDENTITY_HELP =
 const NO_FAST_FORWARD = "Cannot fast-forward";
 
 /** Turns a failed git command into a sentence someone can act on. */
-function explain(err: unknown): Error {
+export function explain(err: unknown): Error {
   if (!(err instanceof GitFailure)) return err instanceof Error ? err : new Error(String(err));
   if (err.kind === "missing") return new Error("Git is not installed, or it is not on your PATH. Install it from git-scm.com and restart CodeCork.");
   if (err.kind === "timeout") return new Error("Git took too long and was stopped. Check your connection and try again.");

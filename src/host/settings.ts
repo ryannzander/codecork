@@ -38,6 +38,8 @@ export interface AppSettings {
   voiceModel: "tiny" | "base" | "small";
   /** Program the terminal runs; empty means the login shell. */
   shell: string;
+  /** Where git worktrees for parallel chats are made; empty means a folder inside the app's own data. */
+  worktreesFolder: string;
 }
 
 export function defaultSettings(): AppSettings {
@@ -60,6 +62,7 @@ export function defaultSettings(): AppSettings {
     autosave: true,
     voiceModel: "base",
     shell: "",
+    worktreesFolder: "",
   };
 }
 
@@ -86,6 +89,7 @@ export function sanitize(raw: unknown, base: AppSettings = defaultSettings()): A
   str("fullModel", 80);
   str("projectsFolder");
   str("shell");
+  str("worktreesFolder");
   pick("effort", EFFORTS);
   pick("permission", PERMISSIONS);
   pick("modifier", MODIFIERS);
