@@ -172,7 +172,7 @@ describe("searchProject", () => {
   it("finds the one place an element's text is written, and says it is sure only then", async () => {
     const root = project();
     const hit = await searchProject(el({ tag: "p", text: "Every card says this sentence once." }), [], opts(root));
-    expect(hit.sure).toEqual({ file: "src/Card.jsx", line: 5 });
+    expect(hit.sure).toEqual({ file: "src/Card.jsx", line: 5, by: "text" });
     expect(hit.guesses[0]).toEqual({ file: "src/Card.jsx", line: 5, why: "contains its text" });
 
     // Written in two places: both are guesses, neither is sure.
@@ -184,6 +184,30 @@ describe("searchProject", () => {
     expect((await searchProject(el({ tag: "b", text: "Hello" }), [], opts(root))).sure).toBeUndefined();
   });
 
+  it("prefers the element's own tag when its text is handed in from somewhere else", async () => {
+    // As seen with React 19.0, Solid and Angular, which give no location: the title's text is a prop written in
+    // App.jsx, and the <h2> itself is written in Card.jsx.
+    const root = project();
+    const title = el({ tag: "h2", text: "Another card", classes: "card-title" });
+    const hit = await searchProject(title, [], opts(root));
+    expect(hit.sure).toEqual({ file: "src/Card.jsx", line: 4, by: "classes" });
+    // Where the text is written is still offered, as a guess.
+    expect(hit.guesses).toContainEqual({ file: "src/App.jsx", line: 8, why: "contains its text" });
+    const out = await withEvidence(task(title), opts(root));
+    expect(out.target).toMatchObject({ src: "src/Card.jsx:4:1", via: "classes", likely: true });
+    expect(sourceBits(out.target)).toEqual(["written at src/Card.jsx:4:1 (a guess: the only place in the project where a <h2> with its classes is written)"]);
+
+    // Text written in the element's own tag wins over a tag with its class somewhere else.
+    const own = project({ "src/Note.jsx": `<p className="note">\n  Read this note before you go\n</p>\n`, "src/Old.jsx": `<p className="note old">{children}</p>\n` });
+    expect((await searchProject(el({ tag: "p", text: "Read this note before you go", classes: "note" }), [], opts(own))).sure).toEqual({ file: "src/Note.jsx", line: 2, by: "text" });
+    // The same tag and classes in two places: nothing is claimed for the tag, and the text's place stands.
+    const twice = project({ "src/Other.jsx": `<h2 className="card-title">{name}</h2>\n` });
+    expect((await searchProject(title, [], opts(twice))).sure).toEqual({ file: "src/App.jsx", line: 8, by: "text" });
+    // A utility class that is everywhere says nothing about one of several elements carrying it.
+    const many = project({ "src/List.jsx": `<li className="flex">{a}</li>\n<li className="flex">{b}</li>\n` });
+    expect((await searchProject(el({ tag: "li", classes: "flex" }), [], opts(many))).sure).toBeUndefined();
+  });
+
   it("guesses by classes, id, attributes and the names of the components around", async () => {
     const root = project({
       "templates/home.html.erb": `<nav id="main-nav" class="site-nav sticky">\n  <a href="/pricing-plans">Pricing</a>\n</nav>\n`,
@@ -193,7 +217,7 @@ describe("searchProject", () => {
     });
     const nav = await searchProject(el({ tag: "nav", id: "main-nav", classes: "site-nav sticky" }), [], opts(root));
     expect(nav.guesses[0]).toEqual({ file: "templates/home.html.erb", line: 1, why: "contains its classes site-nav, sticky and its id main-nav" });
-    expect(nav.sure).toBeUndefined();
+    expect(nav.sure).toEqual({ file: "templates/home.html.erb", line: 1, by: "id" });
     const link = await searchProject(el({ tag: "a", text: "Go", attrs: { href: "/pricing-plans" } }), [], opts(root));
     expect(link.guesses[0]).toMatchObject({ file: "templates/home.html.erb", line: 2, why: "contains one of its attributes" });
     // Named like the component, in the ways different stacks name files.
@@ -206,7 +230,7 @@ describe("searchProject", () => {
     const root = project({ "dist/out.js": "Hello there", ".next/server/page.js": "Hello there", "CLAUDE.md": "Hello there", ".claude/settings.json": `"Hello there"`, "big.js": "Hello there".padEnd(400_000, " ") });
     const hit = await searchProject(el({ tag: "h1", text: "Hello there" }), [], opts(root));
     expect(hit.guesses.map((g) => g.file)).toEqual(["src/App.jsx"]);
-    expect(hit.sure).toEqual({ file: "src/App.jsx", line: 6 });
+    expect(hit.sure).toEqual({ file: "src/App.jsx", line: 6, by: "text" });
     // Out of time before it began: nothing found, and nothing claimed.
     const none = await searchProject(el({ tag: "h1", text: "Hello there" }), [], opts(root, { budget: -1 }));
     expect(none).toEqual({ guesses: [], sure: undefined });

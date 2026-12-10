@@ -52,14 +52,46 @@ const LOCATION_ATTRS: [string, string][] = [
   ["data-locator", "inspector"],
 ];
 
+const ASTRO_FILE = "data-astro-source-file";
+const ASTRO_LOC = "data-astro-source-loc";
+/** Astro's marks that were taken off an element after the page loaded. */
+const taken = new WeakMap<Element, { file?: string; loc?: string }>();
+
+/**
+ * Astro's own dev toolbar takes its marks off every element a moment after the page has loaded, and keeps them
+ * to itself. So they are noted as they go. The observer hears about those two attributes and nothing else, so
+ * a page that is not Astro's never wakes it.
+ */
+export function keepAstroMarks(root: Node = document): void {
+  if (typeof MutationObserver === "undefined") return;
+  new MutationObserver((records) => {
+    for (const r of records) {
+      const el = r.target as Element;
+      if (!r.attributeName || r.oldValue === null || r.oldValue.length > 600 || el.hasAttribute(r.attributeName)) continue;
+      const kept = taken.get(el) ?? {};
+      if (r.attributeName === ASTRO_FILE) kept.file = r.oldValue;
+      else kept.loc = r.oldValue;
+      taken.set(el, kept);
+    }
+  }).observe(root, { subtree: true, attributes: true, attributeOldValue: true, attributeFilter: [ASTRO_FILE, ASTRO_LOC] });
+}
+
+function fromAstro(el: Element, out: SourceHint[]): void {
+  let n: Element | null = el;
+  for (let hops = 0; n && hops < 40; hops++, n = n.parentElement) {
+    const kept = taken.get(n);
+    const file = n.getAttribute(ASTRO_FILE) ?? kept?.file;
+    if (!file) continue;
+    const loc = split(`x:${n.getAttribute(ASTRO_LOC) ?? kept?.loc ?? ""}`);
+    out.push({ by: "astro", file, line: loc?.line, col: loc?.col, outer: n !== el || undefined });
+    return;
+  }
+}
+
 function fromAttributes(el: Element, out: SourceHint[]): void {
   const near = (attr: string): Element | null => (el.hasAttribute(attr) ? el : el.closest(`[${attr}]`));
   // Astro's dev build marks every element of a .astro file.
-  const astro = near("data-astro-source-file");
-  if (astro) {
-    const loc = split(`x:${astro.getAttribute("data-astro-source-loc") ?? ""}`);
-    out.push({ by: "astro", file: astro.getAttribute("data-astro-source-file") ?? undefined, line: loc?.line, col: loc?.col, outer: astro !== el || undefined });
-  }
+  fromAstro(el, out);
   for (const [attr, by] of LOCATION_ATTRS) {
     const at = near(attr);
     const loc = at ? split(at.getAttribute(attr)) : null;

@@ -7,6 +7,7 @@ import { comboOf } from "../core/keys";
 import { WS_PATH, type Crop, type ElementInfo, type HostMessage, type Modifier, type OverlayMessage } from "../core/protocol";
 import { bounds, CLICK_SLOP, rectPath, type Point } from "./geometry";
 import { ancestorStamps, describe, pageIsStamped, refind, select, settled } from "./select";
+import { keepAstroMarks } from "./sources";
 import { OverlayUi } from "./ui";
 
 declare global {
@@ -22,6 +23,7 @@ const SOURCE_WAIT = 400;
 function main(): void {
   if (window.__codecork || window.top === null) return;
   window.__codecork = true;
+  keepAstroMarks();
 
   const ui = new OverlayUi();
   const isOverlay = (el: Element): boolean => el === ui.host;

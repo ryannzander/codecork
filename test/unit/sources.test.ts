@@ -4,7 +4,7 @@
  * pages; see the README for which). The map lookup uses a real map made by Vite for a small React component.
  */
 import { afterEach, describe, expect, it } from "vitest";
-import { findSource, isStamp, lookup, original, userFrame } from "../../src/overlay/sources";
+import { findSource, isStamp, keepAstroMarks, lookup, original, userFrame } from "../../src/overlay/sources";
 import { fc } from "../fixtures/prop";
 
 /** As much of an element as the lookups use. */
@@ -193,6 +193,44 @@ describe("findSource", () => {
     expect(find(section).hints).toEqual([{ by: "astro", file: "/home/me/site/src/pages/index.astro", line: 9, col: 28 }]);
     // An element a client-side component made, inside a marked one.
     expect(find(new El({}, section)).hints).toEqual([{ by: "astro", file: "/home/me/site/src/pages/index.astro", line: 9, col: 28, outer: true }]);
+  });
+
+  it("still knows Astro's marks after Astro's own toolbar has taken them off the page", () => {
+    // Seen on a real Astro 5 page: the marks are in the HTML, and gone from the elements a moment after load.
+    let heard: (records: unknown[]) => void = () => {};
+    let asked: unknown;
+    globals.MutationObserver = class {
+      constructor(fn: (records: unknown[]) => void) {
+        heard = fn;
+      }
+      observe(_root: unknown, options: unknown): void {
+        asked = options;
+      }
+    };
+    try {
+      keepAstroMarks({} as Node);
+      // Only these two attributes wake it: any other page pays nothing.
+      expect(asked).toMatchObject({ attributeFilter: ["data-astro-source-file", "data-astro-source-loc"], attributeOldValue: true, subtree: true });
+      const card = new El({ class: "card" });
+      const title = new El({ class: "card-title" }, card);
+      heard([
+        { target: card, attributeName: "data-astro-source-file", oldValue: "/home/me/site/src/components/Card.astro" },
+        { target: card, attributeName: "data-astro-source-loc", oldValue: "4:23" },
+        { target: title, attributeName: "data-astro-source-file", oldValue: "/home/me/site/src/components/Card.astro" },
+        { target: title, attributeName: "data-astro-source-loc", oldValue: "5:25" },
+      ]);
+      expect(find(title).hints).toEqual([{ by: "astro", file: "/home/me/site/src/components/Card.astro", line: 5, col: 25 }]);
+      expect(find(new El({}, card)).hints).toEqual([{ by: "astro", file: "/home/me/site/src/components/Card.astro", line: 4, col: 23, outer: true }]);
+      // A mark that only changed is read from the element itself, and an over-long one is not kept.
+      const page = new El({ "data-astro-source-file": "/home/me/site/src/pages/b.astro", "data-astro-source-loc": "2:3" });
+      heard([{ target: page, attributeName: "data-astro-source-file", oldValue: "/home/me/site/src/pages/a.astro" }]);
+      expect(find(page).hints).toEqual([{ by: "astro", file: "/home/me/site/src/pages/b.astro", line: 2, col: 3 }]);
+      const long = new El();
+      heard([{ target: long, attributeName: "data-astro-source-file", oldValue: "x".repeat(700) }, { target: long, attributeName: null, oldValue: "y" }]);
+      expect(find(long).hints).toEqual([]);
+    } finally {
+      delete globals.MutationObserver;
+    }
   });
 
   it("reads the attributes that inspector plugins add", () => {

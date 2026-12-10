@@ -48,7 +48,7 @@ export interface ElementInfo {
   attrs?: Record<string, string>;
   /** Where it sits in the page, outermost first: "main > section.hero > h1". */
   path?: string;
-  /** Set on the host: who located `src`/`use` when it was not CodeCork's own stamp, e.g. "React". */
+  /** Set on the host: who located `src`/`use` when it was not CodeCork's own stamp, e.g. "React"; or how a search did ("search", "classes", "id"). */
   via?: string;
   /** Set on the host: `src` is a line found by searching, not one the page reported. */
   likely?: boolean;

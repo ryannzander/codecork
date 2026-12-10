@@ -260,8 +260,22 @@ function namedLike(file: string, name: string): boolean {
 
 export interface Search {
   guesses: SourceGuess[];
-  /** The one place in the project where the element's text is written, when there is exactly one. */
-  sure?: { file: string; line: number };
+  /**
+   * The one place in the project where the element is written, when there is exactly one: where its text is,
+   * or, when that text is handed in from elsewhere (`<Card title="…">`), where its tag carries its classes or id.
+   */
+  sure?: { file: string; line: number; by: "text" | "classes" | "id" };
+}
+
+/** Whether the text at `lines[i]` sits in the element's own tag, not in some other tag's attribute or body. */
+function textIsInTag(lines: string[], i: number, text: string, tag: string): boolean {
+  if (!tag) return true;
+  const before = lines[i]!.slice(0, lines[i]!.indexOf(text));
+  const opened = [...before.matchAll(/<([A-Za-z][\w.:-]*)/g)].pop()?.[1];
+  if (opened) return opened.toLowerCase() === tag;
+  // The tag may open a line or two above its text.
+  const opener = new RegExp(`<${tag}(?![\\w-])`, "i");
+  return [lines[i - 1], lines[i - 2]].some((line) => line !== undefined && opener.test(line));
 }
 
 /** Looks through the project for files that may hold the element: by its text, classes, id, and component names. */
@@ -273,7 +287,10 @@ export async function searchProject(el: ElementInfo, names: string[], opts: Evid
   const probes = [n.text, n.words, n.id, ...n.classes, ...n.values].filter(Boolean);
   const found: (SourceGuess & { score: number })[] = [];
   let textHits = 0;
-  let textAt: { file: string; line: number } | undefined;
+  let textAt: { file: string; line: number; inTag: boolean } | undefined;
+  let markHits = 0;
+  let markAt: { file: string; line: number; by: "classes" | "id" } | undefined;
+  const opener = n.tag ? new RegExp(`<${n.tag}(?![\\w-])`, "i") : null;
   let finished = true;
   for await (const rel of sourceFiles(opts.root, deadline)) {
     if (opts.offLimits(rel)) continue;
@@ -287,7 +304,13 @@ export async function searchProject(el: ElementInfo, names: string[], opts: Evid
         const s = scoreLine(lines[i]!, lines[i + 1] ?? "", n, opening);
         if (n.text && lines[i]!.includes(n.text)) {
           textHits++;
-          textAt = { file: rel, line: i + 1 };
+          textAt = { file: rel, line: i + 1, inTag: textIsInTag(lines, i, n.text, n.tag) };
+        }
+        // A line that opens the element's tag with its id, or with every one of its class names.
+        const byId = s.why.some((w) => w.startsWith("its id"));
+        if (opener?.test(lines[i]!) && (byId || (n.classes.length > 0 && n.classes.every((c) => word(lines[i]!, c))))) {
+          markHits++;
+          markAt = { file: rel, line: i + 1, by: byId ? "id" : "classes" };
         }
         if (s.score > best.score) best = { score: s.score, line: i + 1, why: s.why };
       }
@@ -311,7 +334,11 @@ export async function searchProject(el: ElementInfo, names: string[], opts: Evid
   found.sort((a, b) => b.score - a.score || a.file.length - b.file.length);
   const guesses = found.slice(0, MAX_GUESSES).map(({ file, line, why }) => ({ file, line, why }));
   // Only a text long enough to be telling, found once in a search that saw the whole project.
-  return { guesses, sure: finished && textHits === 1 && n.text.length >= 8 ? textAt : undefined };
+  const text = finished && textHits === 1 && n.text.length >= 8 ? textAt : undefined;
+  const mark = finished && markHits === 1 ? markAt : undefined;
+  // Text that is written in another tag was handed to the element (a prop, a slot): its own tag is the better answer.
+  if (mark && !text?.inTag) return { guesses, sure: mark };
+  return { guesses, sure: text ? { file: text.file, line: text.line, by: "text" } : undefined };
 }
 
 // ---- putting it together ------------------------------------------------------------------------
@@ -396,9 +423,9 @@ async function settle(raw: ElementInfo, opts: EvidenceOptions, search: boolean):
     const hit = await searchProject(raw, names, opts).catch((): Search => ({ guesses: [] }));
     for (const g of hit.guesses) if (!guesses.some((x) => x.file === g.file) && guesses.length < MAX_GUESSES) guesses.push(g);
     if (hit.sure && !el.use) {
-      // Its text is written in exactly one place: that is taken as where it is, and said to be found by searching.
+      // Written in exactly one place: that is taken as where it is, and said to be found by searching.
       el.src = `${hit.sure.file}:${hit.sure.line}:1`;
-      el.via = "search";
+      el.via = hit.sure.by === "text" ? "search" : hit.sure.by;
       el.likely = true;
     }
   }
@@ -428,7 +455,8 @@ export async function withEvidence(msg: TaskMessage, opts: EvidenceOptions): Pro
 export function sourceBits(el: ElementInfo): string[] {
   const bits: string[] = [];
   if (el.src) {
-    const how = el.via === "search" ? " (a guess: the only place in the project where its text is written)" : el.via ? (el.likely ? ` (${el.via} names the file; the line was found by searching it)` : ` (reported by ${el.via} in the running page)`) : "";
+    const guess = el.via === "search" ? "its text is written" : el.via === "classes" || el.via === "id" ? `a <${el.tag}> with its ${el.via} is written` : "";
+    const how = guess ? ` (a guess: the only place in the project where ${guess})` : el.via ? (el.likely ? ` (${el.via} names the file; the line was found by searching it)` : ` (reported by ${el.via} in the running page)`) : "";
     bits.push(`${el.inherited ? "inside the element written" : "written"} at ${el.src}${how}`);
   }
   if (el.use) bits.push(`rendered by the component used at ${el.use}`);
