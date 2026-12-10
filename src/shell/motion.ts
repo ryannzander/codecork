@@ -652,11 +652,20 @@ export function crossfade(change: () => void): void {
     together();
     return;
   }
-  try {
-    doc.startViewTransition(together);
-  } catch {
+  // The browser makes the change when it next draws. A window that is not being drawn (covered, or on a
+  // machine with no screen) may not get there: the change itself must never wait on the fade.
+  let made = false;
+  const once = (): void => {
+    if (made) return;
+    made = true;
     together();
+  };
+  try {
+    doc.startViewTransition(once);
+  } catch {
+    once();
   }
+  window.setTimeout(once, 150 * patience);
 }
 
 /** Animates an element's height from what it was to what it is now, for a box whose contents were just replaced. */

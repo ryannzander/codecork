@@ -151,13 +151,14 @@ describe("helpers, skills and summaries in the thread", () => {
       return blocks.some((b) => b.type === "agent" && b.state === "running" && b.blocks.length > 0) && blocks.some((b) => b.type === "mark" && b.mark === "compacting");
     }, "the helper to start and the summary to begin");
     await host.stop();
+    // Asked before the next host starts: that one keeps processes of its own ready, and they are meant to stay.
+    await log.gone();
     ({ host } = await start({ dataDir, keepSettings: true }));
     await host.app.restore();
     const cut = host.last(chat)!;
     expect(cut.state).toBe("stopped");
     expect(cut.blocks.find((b) => b.type === "agent")).toMatchObject({ state: "stopped", blocks: [{ type: "text", text: "On it." }] });
     expect(cut.blocks.some((b) => b.type === "mark" && b.mark === "compacting")).toBe(false);
-    await log.gone();
   });
 
   it("/compact goes to the CLI as typed; the thread gets a line with what it saved, and the window count drops", async () => {
