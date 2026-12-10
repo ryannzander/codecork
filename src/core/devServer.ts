@@ -255,17 +255,27 @@ export class DevServer extends EventEmitter<Events> {
       if (this.child !== child) return;
       this.child = undefined;
       log(`dev: exited with code ${code}`);
-      if (code) this.set("failed", `The preview stopped: ${this.lastLine()}`);
-      else if (code === 0 && this.state === "starting") this.set("failed", `"${spec.command}" finished without starting a server. A preview needs a command that keeps running.`);
-      else this.set("stopped");
+      // Why it stopped is usually in the last lines it printed, and those can arrive after the news that it ended.
+      void drained(child).then(() => {
+        if (stale() || this.child) return;
+        if (code) this.set("failed", `The preview stopped: ${this.lastLine()}`);
+        else if (code === 0 && this.state === "starting") this.set("failed", `"${spec.command}" finished without starting a server. A preview needs a command that keeps running.`);
+        else this.set("stopped");
+      });
     });
 
     const deadline = startedAt + (this.opts.bootTimeout ?? 120_000);
     let lastScan = 0;
+    // It ended before a server was found: the exit handler above says why, once its last words are in.
+    const ended = async (): Promise<boolean> => {
+      if (exited === undefined) return false;
+      await drained(child);
+      return true;
+    };
     while (Date.now() < deadline) {
-      if (stale() || exited !== undefined) return;
+      if (stale() || (await ended())) return;
       const found = await this.locate(child, fixed, port, startedAt, lastScan);
-      if (stale() || exited !== undefined) return;
+      if (stale() || (await ended())) return;
       if (found.scanned) lastScan = Date.now();
       if (found.url) {
         this.url = found.url;
@@ -356,7 +366,8 @@ export class DevServer extends EventEmitter<Events> {
       child.once("error", () => resolve(1));
       child.once("exit", (code) => {
         if (this.child === child) this.child = undefined;
-        resolve(code);
+        // A failed install is reported with what it printed last: wait for that to arrive.
+        void drained(child).then(() => resolve(code));
       });
     });
   }
@@ -380,6 +391,22 @@ function gone(pid: number): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Resolves when everything a finished command printed has been read. Not for long: something it started may
+ * still hold its output open, and that must not keep anyone waiting.
+ */
+function drained(child: ChildProcess): Promise<void> {
+  return new Promise((resolve) => {
+    const out = [child.stdout, child.stderr].filter((s) => s && !s.destroyed && !s.readableEnded);
+    if (out.length === 0) return resolve();
+    const timer = setTimeout(resolve, 300);
+    child.once("close", () => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
 }
 
 /** After a command has ended by itself: anything still running in its process group is told to stop too. */

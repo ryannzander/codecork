@@ -208,11 +208,15 @@ export function resolveRun(store: Store, dir: string, opts: ResolveOptions = {})
   const choices = d.plans.map(choice);
   const planOf = (config: RunConfig): Plan | undefined => d.plans.find((p) => same(fromPlan(p), { ...config, url: "" }));
   const done = (info: RunInfo, spec?: RunSpec): Resolved => {
-    const full = { ...info, installs: installs(spec) || undefined };
+    const full = { ...info, installs: info.installs || installs(spec) || undefined };
     return { info: full, spec, note: noteFor(d, full), stack: d.stack };
   };
+  // A proposal comes with no spec: there is nothing to start until it is approved. The first look still says
+  // whether approving it would run an install first.
   const proposal = (changed?: boolean): Resolved =>
-    d.best ? done({ status: "ask", config: fromPlan(d.best), label: d.best.label, detail: d.best.detail, choices, changed }, undefined) : done({ status: "ask", choices, pick: true, changed });
+    d.best
+      ? done({ status: "ask", config: fromPlan(d.best), label: d.best.label, detail: d.best.detail, choices, changed, installs: installs(specFor(dir, fromPlan(d.best), d.best, undefined)) || undefined }, undefined)
+      : done({ status: "ask", choices, pick: true, changed });
 
   const own = entry?.devServerUrl;
   if (own) return done({ status: "own", config: { kind: "own", command: "", cwd: "", install: "", url: own, env: {} }, choices });
@@ -227,7 +231,8 @@ export function resolveRun(store: Store, dir: string, opts: ResolveOptions = {})
     if (stored.auto && !plan) return done({ status: "none", choices });
     return done({ status: "ok", config, label: plan?.label, detail: plan?.detail, choices }, specFor(dir, config, plan, stored));
   }
-  if (d.best && opts.unasked) {
+  // Serving a folder of plain files starts nothing of the project's: there is no command to look at first.
+  if (d.best && (opts.unasked || d.best.kind === "static")) {
     const config = fromPlan(d.best);
     return done({ status: "ok", config, label: d.best.label, detail: d.best.detail, choices }, specFor(dir, config, d.best, undefined));
   }

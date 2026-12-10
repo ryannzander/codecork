@@ -10,8 +10,12 @@
  */
 import type { SourceHint } from "../core/protocol";
 
-/** A CodeCork stamp: `relative/file.ext:line:col`. Lazy image loaders also use `data-src`, for addresses. */
-const STAMP = /^(?![a-z][a-z0-9+.-]*:|\/\/)[^\s:?#][^:?#]*:\d+:\d+$/i;
+/**
+ * A CodeCork stamp: `relative/file.ext:line:col`. Lazy image loaders also use `data-src`, for addresses.
+ * A file at the top of the project (`index.html:1:1`) looks like an address with a scheme up to its first
+ * colon; what follows tells them apart.
+ */
+const STAMP = /^(?![a-z][a-z0-9+.-]*:(?!\d+:\d+$)|\/\/)[^\s:?#][^:?#]*:\d+:\d+$/i;
 
 export function isStamp(value: string | null | undefined): value is string {
   return !!value && value.length < 600 && STAMP.test(value);

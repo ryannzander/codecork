@@ -397,7 +397,13 @@ export class App {
       if (this.current === dir) this.push("preview", "log", { text });
     });
     dev.on("installed", (command: string) => {
-      // An install with nothing on disk to check for is not repeated on every start.
+      // An install with nothing on disk to check for is not repeated on every start: not by this server on a
+      // restart, and not by the next one.
+      if (run.spec?.install === command) run.spec.installed = true;
+      if (run.info.installs) {
+        run.info = { ...run.info, installs: undefined };
+        this.pushState();
+      }
       const stored = this.store.project(dir)?.run;
       if (stored && stored.install === command) this.store.patch(dir, { run: { ...stored, installed: command } });
     });

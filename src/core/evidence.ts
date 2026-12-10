@@ -170,7 +170,9 @@ function scoreLine(line: string, next: string, n: Needles, opening: string): { s
   }
   const classes = n.classes.filter((c) => word(line, c));
   if (classes.length) {
-    score += Math.min(8, classes.length * 3);
+    // One class out of a long list of utilities says little. The one or two names of an element styled by a
+    // stylesheet ("order-total") are the project's own, and say a lot.
+    score += Math.min(8, classes.length * (n.classes.length <= 2 ? 5 : 3));
     why.push(`its class${classes.length > 1 ? "es" : ""} ${classes.slice(0, 3).join(", ")}`);
   }
   if (n.id && (line.includes(`"${n.id}"`) || line.includes(`'${n.id}'`) || word(line, `#${n.id}`))) {
@@ -196,6 +198,7 @@ export function lineIn(text: string, el: ElementInfo, reported?: number, opens?:
   const n = needlesOf(el);
   const opening = `<${(opens ?? n.tag).toLowerCase()}`;
   const opener = new RegExp(`${opening.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`, "i");
+  const closer = new RegExp(`</${opening.slice(1).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*>`, "i");
   const has = (i: number): boolean => i >= 0 && i < lines.length && opening.length > 1 && opener.test(lines[i]!);
   const mine: Needles = opens ? { ...n, text: "", words: "", classes: [], id: "", values: [] } : n;
   const scores = lines.map((line, i) => scoreLine(line, `${lines[i + 1] ?? ""}\n${lines[i + 2] ?? ""}`, mine, opening).score + (opens && has(i) ? 6 : 0));
@@ -206,12 +209,14 @@ export function lineIn(text: string, el: ElementInfo, reported?: number, opens?:
       if (!has(i)) continue;
       // Some dev builds report lines of the code as served, which can land on another element of the same tag.
       // When nothing of this element is near the reported line and its text is plainly elsewhere, that wins.
-      const near = Math.max(0, ...scores.slice(i, i + 5));
+      // "Near" is the few lines a tag and its text are spread over, or that line alone when the element ends on it.
+      const near = Math.max(0, ...scores.slice(i, i + (closer.test(lines[i]!) ? 1 : 5)));
       if (!opens && near === 0 && best >= 0 && scores[best]! >= 10) break;
       return { line: i + 1, exact: true };
     }
   }
-  return best >= 0 && scores[best]! >= 5 ? { line: best + 1, exact: false } : null;
+  // The file is already known to hold the element's component: one class on a line that opens its tag is enough.
+  return best >= 0 && scores[best]! >= 4 ? { line: best + 1, exact: false } : null;
 }
 
 // ---- searching the project ------------------------------------------------------------------
@@ -244,7 +249,10 @@ async function* sourceFiles(root: string, deadline: number): AsyncGenerator<stri
 
 /** File names a component of this name is usually kept in: Card.tsx, card.vue, card.component.ts, _card.html.erb. */
 function namedLike(file: string, name: string): boolean {
-  const stem = path.basename(file).replace(/\.[^.]+$/, "").replace(/\.(component|page|view|template|stories)$/i, "").replace(/^_/, "");
+  // Up to the first dot: "card.component.ts" and "_card.html.erb" are both the card. Its tests are not.
+  const [first = "", ...rest] = path.basename(file).split(".");
+  if (rest.slice(0, -1).some((part) => /^(test|spec|d|min|stories|module|css|scss)$/i.test(part))) return false;
+  const stem = first.replace(/^_/, "");
   const flat = (s: string): string => s.replace(/[-_.]/g, "").toLowerCase();
   const bare = name.replace(/(Component|Page|View)$/, "");
   return flat(stem) === flat(name) || (bare.length >= 3 && flat(stem) === flat(bare));
