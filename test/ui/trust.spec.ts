@@ -55,7 +55,12 @@ test.describe("the folder picker", () => {
       await app.press("mod+o");
       const input = page.getByRole("dialog", { name: "Open a folder" }).locator("input");
       // No waiting for the listing: the point is to be ahead of it.
-      await input.fill(typed);
+      // In one step, as a keystroke is: Playwright's fill selects and then inserts, and a listing that lands
+      // between the two would be typed after.
+      await input.evaluate((el: HTMLInputElement, text) => {
+        el.value = text;
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      }, typed);
       await expect(page.locator(".folder-list .row, .folder-list .empty").first()).toBeVisible();
       await expect(input).toHaveValue(typed);
       await page.keyboard.press("Escape");
@@ -65,6 +70,21 @@ test.describe("the folder picker", () => {
 });
 
 test.describe("the chat list without a mouse", () => {
+  test("a row keeps the keyboard when the list is redrawn under it", async ({ app }) => {
+    const page = app.page;
+    const chat = await app.send("stay with me");
+    await app.idle(chat);
+    const row = page.locator(".rail .row", { hasText: "stay with me" });
+    await row.focus();
+    // Something else changes the list: here another window renames the chat.
+    await app.server.rpc("app", "renameChat", chat, "still with me");
+    const renamed = page.locator(".rail .row", { hasText: "still with me" });
+    await expect(renamed).toBeVisible();
+    await expect(renamed).toBeFocused();
+    await page.keyboard.press("F2");
+    await expect(page.getByRole("dialog", { name: "Rename chat" })).toBeVisible();
+  });
+
   test("F2 renames the chat in the row, Shift+F10 opens its menu, Delete asks before deleting", async ({ app }) => {
     const page = app.page;
     const chat = await app.send("hello there");

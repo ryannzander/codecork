@@ -1033,7 +1033,9 @@ describe("removing a worktree", () => {
 describe.each([
   ["", false],
   [", where deleting a folder in use leaves it behind empty", true],
-] as const)("worktrees made or lost outside the app%s", (_how, stays) => {
+  // Each of these makes several worktrees and starts agents in them: a slow machine (the Windows runner) takes
+  // most of the default twenty seconds for one, and now and then more.
+] as const)("worktrees made or lost outside the app%s", { timeout: 90_000 }, (_how, stays) => {
   beforeEach(() => {
     emptyStays = stays;
   });

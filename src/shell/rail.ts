@@ -1,6 +1,6 @@
 /** The sidebar: this project's chats, the projects, and whatever views other parts add (files, changes). */
 import { hint } from "./commands";
-import { ago, h, iconBtn } from "./dom";
+import { ago, h, iconBtn, swapKeeping } from "./dom";
 import { icons } from "./icons";
 import { ask, confirm, menu, toast } from "./menu";
 import { split } from "./panes";
@@ -146,13 +146,15 @@ export async function deleteChat(id: string, title: string): Promise<void> {
 function renderChats(): void {
   const open = new Set(tree.panes(dock.layout).filter((p) => split(p).kind === "chat").map((p) => split(p).arg));
   const focused = tree.activePane(dock.layout);
-  chatList.replaceChildren(
+  swapKeeping(
+    chatList,
     ...(state.chats.length
       ? state.chats.map((c) => {
           const row = h(
             "button",
             {
               type: "button",
+              "data-key": c.id,
               class: `row${focused === `chat:${c.id}` ? " active" : open.has(c.id) ? " open" : ""}`,
               title: c.title,
               onclick: (e: MouseEvent) => openChat(c.id, { side: e.altKey, tab: e.metaKey || e.ctrlKey }),
@@ -218,13 +220,15 @@ export async function openProject(path: string, trusted = false): Promise<boolea
 }
 
 function renderProjects(): void {
-  projectList.replaceChildren(
+  swapKeeping(
+    projectList,
     ...(state.projects.length
       ? state.projects.map((p) =>
           h(
             "button",
             {
               type: "button",
+              "data-key": p.path,
               class: `row${p.current ? " active" : ""}`,
               title: p.path,
               onclick: () => void openProject(p.path),

@@ -8,7 +8,7 @@
  */
 import type { CloudApi, CloudCheck, CloudOverview, CloudProblem, CloudSession, CloudStatus, StartResult } from "../host/services/cloud";
 import { register } from "./commands";
-import { ago, debounce, Emitter, h, iconBtn } from "./dom";
+import { ago, debounce, Emitter, h, iconBtn, swapKeeping } from "./dom";
 import { icons } from "./icons";
 import * as tree from "./layout/tree";
 import { ask, confirm, menu, toast, type MenuItem } from "./menu";
@@ -339,7 +339,7 @@ function sessionRow(s: CloudSession): HTMLElement {
   const wrong = rowProblems.get(s.id);
   return h(
     "div",
-    { class: "cl-entry", role: "listitem", "data-session": s.id },
+    { class: "cl-entry", role: "listitem", "data-session": s.id, "data-key": s.id },
     row,
     s.note ? h("div", { class: "cl-note", title: s.note }, s.note) : null,
     wrong ? h("div", { class: "cl-note bad" }, wrong.message, wrong.fix ? ` ${wrong.fix}` : "") : null,
@@ -422,7 +422,7 @@ function create(): View {
     else if (sessions.length) {
       const mine = sessions.filter((s) => !s.listed);
       const others = sessions.filter((s) => s.listed);
-      list.replaceChildren(...mine.map(sessionRow), ...(others.length ? [h("div", { class: "cl-sub" }, "Elsewhere on your account"), ...others.map(sessionRow)] : []));
+      swapKeeping(list, ...mine.map(sessionRow), ...(others.length ? [h("div", { class: "cl-sub" }, "Elsewhere on your account"), ...others.map(sessionRow)] : []));
     } else
       list.replaceChildren(
         h(

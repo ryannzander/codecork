@@ -18,6 +18,25 @@ export function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Attrs = 
   return el;
 }
 
+const FOCUSABLE = "button, input, textarea, select, a[href], [tabindex]";
+
+/**
+ * Replaces a list's rows without taking the keyboard away from the one it is on. Rows carry `data-key`; the
+ * row that had focus gets it back (the same control within it), and a row that is gone gives focus up.
+ */
+export function swapKeeping(list: HTMLElement, ...children: Child[]): void {
+  const active = document.activeElement;
+  const row = active instanceof HTMLElement && list.contains(active) ? active.closest<HTMLElement>("[data-key]") : null;
+  const key = row && list.contains(row) ? row.dataset.key : undefined;
+  const at = row && active !== row ? [...row.querySelectorAll(FOCUSABLE)].indexOf(active as HTMLElement) : -1;
+  list.replaceChildren(...children.filter((c): c is Node | string => c !== null && c !== undefined && c !== false));
+  if (key === undefined) return;
+  const next = [...list.querySelectorAll<HTMLElement>("[data-key]")].find((el) => el.dataset.key === key);
+  if (!next) return;
+  const target = at < 0 ? next : (next.querySelectorAll<HTMLElement>(FOCUSABLE)[at] ?? next);
+  target.focus({ preventScroll: true });
+}
+
 export function iconBtn(icon: string, title: string, onclick: (e: MouseEvent) => void, cls = ""): HTMLButtonElement {
   return h("button", { class: `icon-btn ${cls}`.trim(), type: "button", title, "aria-label": title, html: icon, onclick });
 }

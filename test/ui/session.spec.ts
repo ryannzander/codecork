@@ -586,7 +586,8 @@ test.describe("skills and tools", () => {
     await settings.locator('[data-open="memory"]').click();
     await expect(settings).toHaveCount(0);
     await expect(app.tab("memory")).toHaveClass(/active/);
-    expect((await loaded()).filter((n) => /^memory-/.test(n))).toHaveLength(1);
+    // The tab is there at once; its code is a request that finishes a moment later.
+    await expect.poll(async () => (await loaded()).filter((n) => /^memory-/.test(n)).length).toBe(1);
     expect((await loaded()).filter((n) => /^capabilities-/.test(n))).toEqual([]);
     await app.run("Settings");
     await settings.locator('[data-open="session"]').click();
