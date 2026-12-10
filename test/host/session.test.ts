@@ -125,6 +125,25 @@ describe("helpers, skills and summaries in the thread", () => {
     expect(JSON.stringify(blocksOf(kept))).toContain("Found one page.");
   });
 
+  it("a helper sent to the background is still running when its turn is over; its end reaches the stored chat with a later turn", async () => {
+    const chat = await host.turn([{ agent: { type: "counter", description: "Slow count", background: true, late: true, report: "12 files" }, id: "bg1" }, { say: "It is counting." }]);
+    expect(host.last(chat)!.state).toBe("done");
+    expect(host.last(chat)!.blocks.find((b) => b.type === "agent")).toMatchObject({ id: "bg1", state: "running", background: true });
+    const first = host.last(chat)!.id;
+    await host.turn([{ say: "Back." }], { chat });
+    const turn = host.chat(chat).items.find((i) => i.kind === "agent" && i.id === first);
+    expect(turn?.kind === "agent" && turn.blocks.find((b) => b.type === "agent")).toMatchObject({ id: "bg1", state: "done", report: "12 files" });
+    // The window heard it too, as news about the earlier turn.
+    expect(host.events(chat).some((e) => e.type === "agent-patch" && e.turn === first && e.patch.state === "done")).toBe(true);
+
+    // One that never reports is stopped when the chat is started over, and after a restart nothing is running.
+    await host.turn([{ agent: { type: "counter", description: "Never back", background: true, late: true }, id: "bg2" }, { say: "Off it goes." }], { chat });
+    const second = host.last(chat)!.id;
+    expect(await host.raw("claude", "clear", [chat])).toEqual({ ok: true });
+    const cut = host.chat(chat).items.find((i) => i.kind === "agent" && i.id === second);
+    expect(cut?.kind === "agent" && cut.blocks.find((b) => b.type === "agent")).toMatchObject({ id: "bg2", state: "stopped" });
+  });
+
   it("a turn cut off by a restart leaves no helper running and no summary half done", async () => {
     const chat = await host.send([{ together: [{ agent: { type: "Explore", description: "Look around", steps: [{ say: "On it." }, { sleep: 30_000 }] }, id: "slow" }, { msg: { type: "system", subtype: "status", status: "compacting", session_id: "x" } }] }]);
     await waitFor(() => {

@@ -17,6 +17,7 @@ import { chatPane } from "./panes/chat";
 import { previewPane } from "./panes/preview";
 import { createRail, railOpen, setRail } from "./rail";
 import { app, call, chatEvent, connect, connection, on } from "./rpc";
+import { registerSession } from "./session";
 import { openSettings } from "./settings";
 import { changed, getChat, state } from "./store";
 import { createTitlebar } from "./titlebar";
@@ -127,6 +128,7 @@ function pendingAsk(): { chat: string; ask: string } | null {
 registerFilesView();
 registerChangesView();
 registerCloud();
+registerSession();
 
 // ---- the page ---------------------------------------------------------------------
 

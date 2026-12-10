@@ -10,6 +10,7 @@ import { baseName, compact, dirName, esc, fuzzy, h, iconBtn } from "./dom";
 import { icons } from "./icons";
 import { closePopover, menu, popover, toast } from "./menu";
 import { call } from "./rpc";
+import { attachSlash, type SlashActions } from "./slash";
 import { mod, save, saved, state } from "./store";
 
 export interface Config {
@@ -38,6 +39,8 @@ export interface ComposerOptions {
   mentions?: boolean;
   /** Extra chips at the start of the tray (the home screen's project picker). */
   lead?: HTMLElement;
+  /** Offer the session's commands after "/" and a memory note after "#". Unset, both are just text (the home screen has no session yet). */
+  slash?: Omit<SlashActions, "model">;
 }
 
 export interface Composer {
@@ -124,6 +127,9 @@ export function createComposer(opts: ComposerOptions): Composer {
   // Saved on every change: the store already spaces the writes out and flushes them when the window
   // closes, so text typed a moment before quitting is still there next time.
   const persist = (): void => save(opts.draftKey, input.value || null);
+  const slash = opts.slash
+    ? attachSlash({ box, input, actions: { ...opts.slash, model: () => modelMenu() }, changed: () => { grow(); persist(); renderSend(); }, send: () => send() })
+    : null;
 
   input.value = saved(opts.draftKey, "");
   input.addEventListener("input", () => {
@@ -132,10 +138,13 @@ export function createComposer(opts: ComposerOptions): Composer {
     persist();
     renderSend();
     maybeMention();
+    // One list at a time: while files are being offered after "@", the command list waits.
+    if (!mentionClose) slash?.update();
   });
   input.addEventListener("keydown", (e) => {
     if (e.isComposing) return;
     if (mentionKey(e)) return;
+    if (slash?.key(e)) return;
     if (e.key === "Enter" && e.altKey && (e.metaKey || e.ctrlKey) && !e.shiftKey) {
       // Hand the message to Claude Code in the cloud instead of running it here.
       e.preventDefault();
@@ -199,6 +208,15 @@ export function createComposer(opts: ComposerOptions): Composer {
     const text = input.value.trim();
     if (!text && images.length === 0) return;
     dictation?.stop();
+    // A command CodeCork carries out itself (/clear, /model, /memory…) is not a message.
+    if (images.length === 0 && slash?.take(text)) {
+      input.value = "";
+      history = -1;
+      persist();
+      grow();
+      renderSend();
+      return;
+    }
     // Only files still named in the message count as pointed at.
     const files = [...text.matchAll(/(?:^|\s)@([\w@./()[\]-]+)/g)].map((m) => m[1]!).filter((f) => f.includes(".") || f.includes("/"));
     opts.send({ text, images, files: [...new Set(files)] });

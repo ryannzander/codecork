@@ -411,7 +411,7 @@ test.describe("permission modes", () => {
     await app.idle(chat);
     // The CLI was started without the tools that change things, and was told to plan only.
     const planner = server.fakeFor("plan-probe");
-    expect(AppServer.flag(planner, "--tools")).not.toContain("Bash");
+    expect(AppServer.flag(planner, "--disallowedTools")).toContain("Bash");
     const sent = server.fake().filter((r) => r.event === "user" && r.text?.includes("plan-probe")).pop()?.text ?? "";
     expect(sent).toMatch(/plan only/i);
     // What the person typed is shown as they typed it, without that note.
@@ -427,7 +427,7 @@ test.describe("permission modes", () => {
     await app.idle(chat, 2);
     const builder = server.fake().filter((r) => r.event === "user" && r.text?.includes("Go ahead and build this plan.")).pop();
     const builderStart = server.fake().find((r) => r.event === "start" && r.pid === builder?.pid);
-    expect(AppServer.flag(builderStart, "--tools")).toContain("Bash");
+    expect(AppServer.flag(builderStart, "--disallowedTools")).not.toContain("Bash");
     expect(builder?.pid).not.toBe(planner?.pid);
     // Building is no longer planning: no second offer.
     await expect(pane.locator(".plan-cta")).toHaveCount(0);

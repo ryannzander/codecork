@@ -114,6 +114,8 @@ interface ChatEntry {
   cost: number;
   /** Tool calls a helper made in the current turn, by tool-use id: the helper's name, so a question about one says who is asking. */
   owners: Map<string, string>;
+  /** Helpers sent off to work by themselves that have not reported yet, by tool-use id: the turn each was started in. They outlive that turn. */
+  background: Map<string, string>;
 }
 
 type TaskMessage = Extract<OverlayMessage, { type: "task" }>;
@@ -494,7 +496,7 @@ export class TaskManager {
       if (!this.caps.known) void this.inspect(proc);
     }
     if (!resume) this.coldStart.add(proc);
-    return { proc, session, key, config, rules: [], asks: new Map(), cost: 0, owners: new Map() };
+    return { proc, session, key, config, rules: [], asks: new Map(), cost: 0, owners: new Map(), background: new Map() };
   }
 
   /**
@@ -533,6 +535,9 @@ export class TaskManager {
     this.chats.delete(chat);
     this.mcp.close(entry.session);
     entry.proc.kill();
+    // Helpers it had sent off to work by themselves go down with it.
+    for (const [id, turn] of entry.background) this.host.journal?.({ type: "agent-patch", turn, id, patch: { state: "stopped" } });
+    entry.background.clear();
   }
 
   /**
@@ -617,7 +622,12 @@ export class TaskManager {
               // A helper sent to work in the background answers at once and reports later; any other answer is its report.
               const r = rec(m.tool_use_result);
               const over = failed || r.status === undefined || r.status === "completed";
-              if (over) journal({ type: "agent-patch", turn: task.id, id, patch: finished(failed ? "failed" : "done", { duration_ms: r.totalDurationMs, total_tokens: r.totalTokens, tool_uses: r.totalToolUseCount }) });
+              if (over) journal({ type: "agent-patch", turn: task.id, id, patch: { ...finished(failed ? "failed" : "done", { duration_ms: r.totalDurationMs, total_tokens: r.totalTokens, tool_uses: r.totalToolUseCount }), report: reportOf(said) } });
+              else if (entry) {
+                // It may outlive this turn: the chat's process remembers which turn it belongs to.
+                entry.background.set(id, task.id);
+                journal({ type: "agent-patch", turn: task.id, id, patch: { background: true } });
+              }
             } else if (call && WRITES.has(call.name)) {
               void this.wrote(task, id, call.input, m.tool_use_result, failed, said);
             } else if (call?.name === "Skill") {
@@ -643,11 +653,18 @@ export class TaskManager {
               compacted = after;
               journal({ type: "usage", turn: task.id, context: after, window: window.size, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, final: false });
             }
-          } else if (m.subtype === "task_progress" && helpers.has(id)) {
-            const u = rec(m.usage);
-            journal({ type: "agent-patch", turn: task.id, id, patch: { doing: str(m.description, 120) || undefined, tokens: num(u.total_tokens), tools: num(u.tool_uses) } });
-          } else if (m.subtype === "task_notification" && helpers.has(id)) {
-            journal({ type: "agent-patch", turn: task.id, id, patch: finished(m.status === "completed" ? "done" : m.status === "failed" ? "failed" : "stopped", rec(m.usage)) });
+          } else if (m.subtype === "task_progress" || m.subtype === "task_notification") {
+            // News of a helper started in this turn, or of one sent to the background in an earlier turn of this process.
+            const home = helpers.has(id) ? task.id : entry.background.get(id);
+            if (!home) {
+              /* a task this chat's thread has no block for */
+            } else if (m.subtype === "task_progress") {
+              const u = rec(m.usage);
+              journal({ type: "agent-patch", turn: home, id, patch: { doing: str(m.description, 120) || undefined, tokens: num(u.total_tokens), tools: num(u.tool_uses) } });
+            } else {
+              entry.background.delete(id);
+              journal({ type: "agent-patch", turn: home, id, patch: { ...finished(m.status === "completed" ? "done" : m.status === "failed" ? "failed" : "stopped", rec(m.usage)), report: reportOf(m.summary) } });
+            }
           }
         } else if (m.type === "result") {
           task.heard = true;
@@ -1390,6 +1407,12 @@ function chatKey(c: ChatConfig): string {
 function clip(text: string, cap = 4000): string {
   const t = text.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "").trimEnd();
   return t.length > cap ? `…${t.slice(-cap)}` : t;
+}
+
+/** What a helper handed back, as kept with the chat: the start of it. The whole of it went to the agent that asked. */
+function reportOf(text: unknown, cap = 2000): string | undefined {
+  const t = typeof text === "string" ? text.trim() : "";
+  return t ? (t.length > cap ? `${t.slice(0, cap)}…` : t) : undefined;
 }
 
 /** The content blocks of a CLI message, whatever was actually sent: anything that is not a list of objects is dropped. */

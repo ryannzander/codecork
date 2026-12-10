@@ -1,19 +1,25 @@
 /** One conversation with the agent: the thread, and the box to answer it. Several can be open side by side. */
-import type { AgentItem, AskBlock, Block, Chat, ChatEvent, Item, TodoBlock, ToolBlock, ToolKind, UserItem } from "../../core/chat";
+import type { AgentItem, AskBlock, Block, Chat, ChatEvent, Item, MarkBlock, SubagentBlock, TodoBlock, ToolBlock, ToolKind, UserItem } from "../../core/chat";
 import { clampEffort, DEFAULT_EFFORT, type Permission } from "../../core/models";
 import { createComposer, type Composer, type Config } from "../composer";
-import { elapsed, esc, frame, h } from "../dom";
+import { compact, elapsed, esc, frame, h } from "../dom";
 import { icons } from "../icons";
 import { markdown } from "../markdown";
 import { toast } from "../menu";
 import type { PaneHandle, PaneKind, PaneView } from "../panes";
 import { app } from "../rpc";
+import { clearChat, sessionIcons } from "../session";
 import { changed, chatChanged, getChat, loadChat, state } from "../store";
 import * as tree from "../layout/tree";
 import { dock, openChat, openFile } from "../workspace";
 
-const VERB: Record<ToolKind, string> = { read: "Read", search: "Searched", edit: "Edited", create: "Created", open: "Opened", diff: "Compared", setup: "", run: "Ran", web: "Fetched", agent: "Delegated" };
+const VERB: Record<ToolKind, string> = { read: "Read", search: "Searched", edit: "Edited", create: "Created", open: "Opened", diff: "Compared", setup: "", run: "Ran", web: "Fetched", agent: "Delegated", skill: "Used skill", tool: "Used" };
+/** While the step is still going, for the kinds that take a moment. */
+const DOING: Partial<Record<ToolKind, string>> = { run: "Running", skill: "Loading skill", tool: "Using", edit: "Editing" };
+const HELPER_STATE: Record<SubagentBlock["state"], string> = { running: "Working", done: "Done", failed: "Failed", stopped: "Stopped" };
 const ICON: Record<ToolKind, string> = {
+  skill: sessionIcons.skill,
+  tool: sessionIcons.plug,
   read: icons.eye,
   search: icons.search,
   edit: icons.pencil,
@@ -66,6 +72,11 @@ class ChatView implements PaneView {
         }, (err: Error) => toast(err.message, { bad: true }));
       },
       stop: () => void app.stop(this.id),
+      slash: {
+        clear: () => void clearChat(this.id),
+        rename: (title) => void app.renameChat(this.id, title),
+        copy: () => void app.exportChat(this.id).then((md) => navigator.clipboard.writeText(md)).then(() => toast("Chat copied")),
+      },
     });
     this.el = h(
       "div",
@@ -177,6 +188,7 @@ class ChatView implements PaneView {
       const node = this.itemNode(item);
       this.nodes.set(item.id, node);
       this.inner.append(node);
+      restoreScrolls(node);
     }
     this.plan();
     this.badge();
@@ -229,12 +241,14 @@ class ChatView implements PaneView {
     if (!item) return;
     const next = this.itemNode(item);
     const prev = this.nodes.get(id);
+    const scrolled = prev ? scrollsOf(prev) : undefined;
     if (prev) prev.replaceWith(next);
     else {
       this.inner.querySelector(".plan-cta")?.remove();
       this.inner.append(next);
     }
     this.nodes.set(id, next);
+    restoreScrolls(next, scrolled);
     if (e.type === "start" || e.type === "end" || e.type === "ask" || e.type === "answer") {
       if (e.type === "end" && !this.pane.visible()) this.seen = false;
       this.badge();
@@ -330,7 +344,7 @@ class ChatView implements PaneView {
     const open = b.file ? (): void => openFile(b.file!, b.line) : undefined;
     const head = [
       h("i", { class: b.running ? "spin-ic" : "", html: b.running ? "" : ICON[b.kind] }),
-      VERB[b.kind] ? h("span", { class: "verb" }, b.running && b.kind === "run" ? "Running" : VERB[b.kind]) : null,
+      VERB[b.kind] ? h("span", { class: "verb" }, (b.running && DOING[b.kind]) || VERB[b.kind]) : null,
       h("span", { class: "label", html: `<bdi>${esc(b.label)}</bdi>` }),
       b.added ? h("span", { class: "add" }, `+${b.added}`) : null,
       b.removed ? h("span", { class: "del" }, `−${b.removed}`) : null,
@@ -368,16 +382,29 @@ class ChatView implements PaneView {
     const el = h(
       "div",
       { class: `ask ${b.state}` },
-      h("div", { class: "ask-head" }, h("i", { html: icons.shield }), h("span", {}, b.title), b.state !== "pending" ? h("span", { class: "ask-state" }, b.state === "allowed" ? "Allowed" : "Denied") : null),
+      h(
+        "div",
+        { class: "ask-head" },
+        h("i", { html: icons.shield }),
+        // A helper's question says whose it is: the user did not start that helper themselves.
+        h("span", {}, b.from ? h("span", { class: "ask-from" }, `${b.from} asks: `) : null, b.title),
+        b.state !== "pending" ? h("span", { class: "ask-state" }, b.state === "allowed" ? "Allowed" : "Denied") : null,
+      ),
       h("pre", { class: "ask-detail" }, b.detail),
     );
     if (b.state === "pending") {
+      // A rule for one tool of an MCP server or plugin is kept under its full name; nobody needs to read that.
+      const always = !b.rule
+        ? null
+        : b.rule.startsWith("tool:")
+          ? h("button", { type: "button", class: "btn", title: "Never ask again for this tool in this project", onclick: () => answer(true, true) }, "Always allow this tool")
+          : h("button", { type: "button", class: "btn", title: `Never ask again for commands starting with "${b.rule}" in this project`, onclick: () => answer(true, true) }, `Always allow `, h("code", {}, b.rule));
       el.append(
         h(
           "div",
           { class: "ask-actions" },
           h("button", { type: "button", class: "btn primary", onclick: () => answer(true) }, "Allow"),
-          b.rule ? h("button", { type: "button", class: "btn", title: `Never ask again for commands starting with "${b.rule}" in this project`, onclick: () => answer(true, true) }, `Always allow `, h("code", {}, b.rule)) : null,
+          always,
           h("button", { type: "button", class: "btn", onclick: () => answer(false) }, "Deny"),
         ),
       );
@@ -385,19 +412,106 @@ class ChatView implements PaneView {
     return el;
   }
 
-  private agentNode(item: AgentItem): HTMLElement {
-    const el = h("div", { class: `agent ${item.state}` });
+  /** A helper the agent started: what it was asked, how it is doing, and its own steps folded inside. */
+  private helperNode(b: SubagentBlock, key: string): HTMLElement {
+    const meta = [b.tools ? `${b.tools} ${b.tools === 1 ? "step" : "steps"}` : "", b.tokens ? `${compact(b.tokens)} tokens` : "", b.ms ? elapsed(b.ms) : ""].filter(Boolean).join(" · ");
+    const mark = b.state === "running" ? h("i", { class: "spin-ic" }) : h("i", { class: "helper-mark", html: b.state === "done" ? icons.check : b.state === "failed" ? icons.x : icons.minus });
+    const body = h("div", { class: "helper-body", "data-scroll": key });
+    if (b.earlier) body.append(h("div", { class: "note" }, `${b.earlier} earlier ${b.earlier === 1 ? "step" : "steps"} not shown`));
     let tools: HTMLElement | null = null;
-    merged(item.blocks).forEach((b, i) => {
-      if (b.type === "text") {
+    merged(b.blocks).forEach((n, i) => {
+      if (n.type === "text") {
         tools = null;
+        if (n.text.trim()) body.append(h("div", { class: "md", html: markdown(n.text) }));
+      } else if (n.type === "tool") {
+        if (!tools) {
+          tools = h("div", { class: "tools" });
+          body.append(tools);
+        }
+        tools.append(this.toolRow(n, `${key}:${n.id ?? i}`));
+      }
+    });
+    // What it handed back, unless its last words already were exactly that.
+    const report = b.report?.trim();
+    const said = b.blocks.some((n) => n.type === "text" && n.text.trim().slice(0, 200) === report?.slice(0, 200));
+    if (report && !said) body.append(h("div", { class: "helper-report md", html: markdown(report) }));
+    if (!body.childElementCount) body.append(h("div", { class: "note" }, b.state === "running" ? "Nothing to show yet." : "It reported back without showing its steps."));
+    const details = h(
+      "details",
+      { class: "helper-fold" },
+      h(
+        "summary",
+        { "aria-label": `${b.name}: ${b.label}. ${HELPER_STATE[b.state]}.` },
+        mark,
+        h("span", { class: "helper-name" }, b.name),
+        h("span", { class: "helper-label", title: b.label }, b.label),
+        b.state === "failed" || b.state === "stopped" ? h("span", { class: "helper-state" }, HELPER_STATE[b.state]) : null,
+        meta ? h("span", { class: "helper-meta" }, meta) : null,
+        h("i", { class: "fold", html: icons.chevron }),
+      ),
+      body,
+    );
+    // Open while it works, folded once it is done, unless the reader chose otherwise.
+    details.open = this.opened.has(key) || (b.state === "running" && !this.opened.has(`!${key}`));
+    // Being opened by the line above also fires "toggle"; only a click (or its keyboard twin) is the reader's choice.
+    let byHand = false;
+    details.querySelector("summary")!.addEventListener("click", () => (byHand = true));
+    details.addEventListener("toggle", () => {
+      if (details.open && b.state === "running") body.scrollTop = body.scrollHeight;
+      if (!byHand) return;
+      byHand = false;
+      this.opened.delete(details.open ? `!${key}` : key);
+      this.opened.add(details.open ? key : `!${key}`);
+    });
+    return h(
+      "div",
+      { class: `helper ${b.state}`, "data-helper": b.id },
+      details,
+      // What it is doing right now stays in view even when the card is folded.
+      b.state === "running" && b.doing ? h("div", { class: "helper-doing" }, h("span", { class: "shimmer" }, b.doing)) : null,
+    );
+  }
+
+  /** A line across the thread: the conversation was cleared or summarised here. */
+  private markNode(b: MarkBlock): HTMLElement {
+    const text = b.mark === "cleared" ? "Context cleared" : b.mark === "compacting" ? "Summarising the conversation…" : b.mark === "compacted" ? (b.auto ? "Summarised to make room" : "Conversation summarised") : "Could not summarise the conversation";
+    const hint =
+      b.mark === "cleared"
+        ? "Claude remembers nothing from above this line"
+        : b.mark === "compacted"
+          ? "Claude now works from a summary of everything above this line"
+          : undefined;
+    return h(
+      "div",
+      { class: `mark ${b.mark}`, role: "separator", "aria-label": b.detail ? `${text}, ${b.detail}` : text, title: hint },
+      h("span", { class: "mark-text" }, b.mark === "compacting" ? h("i", { class: "spin-ic" }) : null, h("span", {}, text), b.detail ? h("span", { class: "mark-detail" }, b.detail) : null),
+    );
+  }
+
+  private agentNode(item: AgentItem): HTMLElement {
+    // A turn that only drew a line (a cleared or summarised chat) has no reply to copy, branch from or time.
+    const bare = item.blocks.length > 0 && item.blocks.every((b) => b.type === "mark");
+    const el = h("div", { class: `agent ${item.state}${bare ? " bare" : ""}` });
+    let tools: HTMLElement | null = null;
+    let helpers: HTMLElement | null = null;
+    merged(item.blocks).forEach((b, i) => {
+      if (b.type !== "tool") tools = null;
+      if (b.type !== "agent") helpers = null;
+      if (b.type === "text") {
         if (b.text.trim()) el.append(h("div", { class: `md${b.streaming ? " streaming" : ""}`, html: markdown(b.text) }));
       } else if (b.type === "todo") {
-        tools = null;
         el.append(this.todoNode(b));
       } else if (b.type === "ask") {
-        tools = null;
         el.append(this.askNode(b));
+      } else if (b.type === "mark") {
+        el.append(this.markNode(b));
+      } else if (b.type === "agent") {
+        // Helpers started together sit side by side.
+        if (!helpers) {
+          helpers = h("div", { class: "helpers" });
+          el.append(helpers);
+        }
+        helpers.append(this.helperNode(b, `${item.id}:${b.id}`));
       } else {
         if (!tools) {
           tools = h("div", { class: "tools" });
@@ -409,7 +523,8 @@ class ChatView implements PaneView {
 
     const last = item.blocks[item.blocks.length - 1];
     const asking = item.blocks.some((b) => b.type === "ask" && b.state === "pending");
-    if (item.state === "running" && !asking && !(last?.type === "text" && last.streaming)) {
+    const summarising = last?.type === "mark" && last.mark === "compacting";
+    if (item.state === "running" && !asking && !summarising && !(last?.type === "text" && last.streaming)) {
       if (!seenAt.has(item.id)) seenAt.set(item.id, Date.now());
       const since = seenAt.get(item.id)!;
       el.append(h("div", { class: "thinking" }, h("i"), h("span", { class: "shimmer" }, item.blocks.length ? "Working" : "Thinking"), h("span", { class: "secs", "data-since": since }, elapsed(Date.now() - since))));
@@ -417,7 +532,7 @@ class ChatView implements PaneView {
     if (item.state !== "running") seenAt.delete(item.id);
     if (item.state === "failed") el.append(h("div", { class: "note bad" }, item.detail || "Something went wrong."));
     if (item.state === "stopped") el.append(h("div", { class: "note" }, "Stopped."));
-    if (item.state !== "running") {
+    if (item.state !== "running" && !(bare && item.state === "done")) {
       const foot = h("div", { class: "foot" });
       if (item.undoable) foot.append(h("button", { type: "button", html: `${icons.undo}<span>Undo</span>`, title: "Revert every change this turn made", onclick: () => void app.undo(item.id) }));
       if (item.undone) foot.append(h("span", {}, "Undone"));
@@ -453,6 +568,8 @@ class ChatView implements PaneView {
     const c = this.chat;
     const last = c?.items[c.items.length - 1];
     if (!c || this.config().permission !== "plan" || last?.kind !== "agent" || last.state !== "done") return;
+    // A cleared or summarised chat ends on a line, not on a plan.
+    if (last.blocks.length > 0 && last.blocks.every((b) => b.type === "mark")) return;
     const build = (permission: Permission): void => {
       void app.configure(this.id, { permission });
       void app.settings({ permission });
@@ -489,6 +606,23 @@ class ChatView implements PaneView {
     this.notice.hidden = !state.problem;
     if (!state.problem) return;
     this.notice.replaceChildren(h("i", { html: icons.warn }), h("span", {}, state.problem), h("button", { type: "button", class: "btn", onclick: () => void app.restartClaude() }, "Try again"));
+  }
+}
+
+/**
+ * A turn is redrawn whole when something in it changes, and a helper's steps scroll inside its card: where each
+ * card was scrolled to is carried over to the new one. A card that was at its end (or is new) follows its newest step.
+ */
+function scrollsOf(node: HTMLElement): Map<string, number | "end"> {
+  const out = new Map<string, number | "end">();
+  for (const el of node.querySelectorAll<HTMLElement>("[data-scroll]")) out.set(el.dataset.scroll!, el.scrollHeight - el.scrollTop - el.clientHeight < 24 ? "end" : el.scrollTop);
+  return out;
+}
+
+function restoreScrolls(node: HTMLElement, from?: Map<string, number | "end">): void {
+  for (const el of node.querySelectorAll<HTMLElement>("[data-scroll]")) {
+    const at = from?.get(el.dataset.scroll!) ?? "end";
+    el.scrollTop = at === "end" ? el.scrollHeight : at;
   }
 }
 

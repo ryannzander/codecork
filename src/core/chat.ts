@@ -81,6 +81,10 @@ export interface SubagentBlock {
   tools?: number;
   /** Steps dropped from the start of `blocks` to keep it small. */
   earlier?: number;
+  /** What it handed back when it ended, cut short. */
+  report?: string;
+  /** Sent off to work by itself: it may still be going when the turn that started it has ended. */
+  background?: boolean;
 }
 
 export type MarkKind = "cleared" | "compacting" | "compacted" | "failed";
@@ -163,7 +167,7 @@ export interface Chat {
 }
 
 export type ToolPatch = Partial<Pick<ToolBlock, "running" | "output" | "error" | "label" | "kind" | "file" | "line" | "added" | "removed">>;
-export type SubagentPatch = Partial<Pick<SubagentBlock, "state" | "doing" | "ms" | "tokens" | "tools" | "name" | "label">>;
+export type SubagentPatch = Partial<Pick<SubagentBlock, "state" | "doing" | "ms" | "tokens" | "tools" | "name" | "label" | "report" | "background">>;
 
 export type ChatEvent =
   | { type: "user"; chat: string; item: UserItem }
@@ -231,8 +235,11 @@ function nest(into: SubagentBlock, block: TextBlock | ToolBlock): void {
 /**
  * Puts a turn's blocks at rest: nothing streaming, running or waiting.
  * Used when a turn ends, and when a stored chat is loaded with nothing running.
+ *
+ * `outlive`: the turn ended well and its process lives on, so a helper that was sent off to work by itself is
+ * still at it; the news of how it ended comes later, with a later turn.
  */
-export function settleBlocks(item: AgentItem): void {
+export function settleBlocks(item: AgentItem, outlive = false): void {
   // A summary that never finished leaves no line behind. Removed in place: whoever holds the list keeps seeing the turn's blocks.
   for (let i = item.blocks.length - 1; i >= 0; i--) {
     const b = item.blocks[i]!;
@@ -243,7 +250,7 @@ export function settleBlocks(item: AgentItem): void {
     if (b.type === "tool") delete b.running;
     if (b.type === "ask" && b.state === "pending") b.state = "denied";
     if (b.type === "agent") {
-      if (b.state === "running") b.state = "stopped";
+      if (b.state === "running" && !(outlive && b.background)) b.state = "stopped";
       delete b.doing;
       for (const n of b.blocks) {
         if (n.type === "text") delete n.streaming;
@@ -289,7 +296,8 @@ export function applyEvent(chat: Chat, e: ChatEvent, now = Date.now()): void {
     return;
   }
   // A turn that is over stays as it ended: a straggler must not set it running, streaming or asking again.
-  if (item.state !== "running") return;
+  // The one exception is news of a helper it had sent off to work by itself, which may outlive it.
+  if (item.state !== "running" && e.type !== "agent-patch") return;
   const last = item.blocks[item.blocks.length - 1];
   switch (e.type) {
     case "delta":
@@ -353,8 +361,13 @@ export function applyEvent(chat: Chat, e: ChatEvent, now = Date.now()): void {
       break;
     case "agent-patch": {
       const found = helper(item, e.id);
-      // A helper that is over stays over: a late progress line must not bring it back.
-      if (!found || found.state !== "running") break;
+      if (!found) break;
+      // A helper that is over stays over: a late progress line must not bring it back. What it handed back may
+      // still arrive, since the CLI says "it ended" and "here is its answer" in two messages.
+      if (found.state !== "running") {
+        if (e.patch.report && !found.report) found.report = e.patch.report;
+        break;
+      }
       // Only what the news names changes: a field it leaves out keeps what was known.
       for (const [key, value] of Object.entries(e.patch)) if (value !== undefined) (found as unknown as Record<string, unknown>)[key] = value;
       if (found.state !== "running") {
@@ -374,7 +387,7 @@ export function applyEvent(chat: Chat, e: ChatEvent, now = Date.now()): void {
       break;
     }
     case "end":
-      settleBlocks(item);
+      settleBlocks(item, e.state === "done");
       item.state = e.state;
       item.detail = e.detail;
       item.ms = e.ms;

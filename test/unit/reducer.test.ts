@@ -5,7 +5,7 @@
  */
 import { fc } from "../fixtures/prop";
 import { describe, expect, it } from "vitest";
-import { MAX_SUBAGENT_BLOCKS, applyEvent, newChat, titleFrom, transcript, type AgentItem, type AskBlock, type Chat, type ChatEvent, type Item, type MarkBlock, type SubagentBlock, type ToolBlock, type TurnState, type Usage } from "../../src/core/chat";
+import { MAX_SUBAGENT_BLOCKS, applyEvent, newChat, settleBlocks, titleFrom, transcript, type AgentItem, type AskBlock, type Chat, type ChatEvent, type Item, type MarkBlock, type SubagentBlock, type ToolBlock, type TurnState, type Usage } from "../../src/core/chat";
 import { EFFORTS, PERMISSIONS } from "../../src/core/models";
 import { wellFormedText } from "../fixtures/harness";
 
@@ -503,15 +503,43 @@ describe("helpers and marks in a turn", () => {
       { type: "agent-patch", chat: CHAT, turn: "t1", id: "h1", patch: { state: "done", ms: 900 } },
       // Over is over: a late progress line does not bring it back.
       { type: "agent-patch", chat: CHAT, turn: "t1", id: "h1", patch: { state: "running", doing: "Still going" } },
+      // What it handed back may come after the news that it ended; the first answer stands.
+      { type: "agent-patch", chat: CHAT, turn: "t1", id: "h1", patch: { state: "failed", report: "It is in a.ts." } },
+      { type: "agent-patch", chat: CHAT, turn: "t1", id: "h1", patch: { report: "Something else." } },
       { type: "agent", chat: CHAT, turn: "t1", block: { ...helper("h1"), label: "A second start with the same id" } },
     ]);
     expect(agents(chat)[0]!.blocks).toEqual([
       { type: "text", text: "Let me" },
-      { type: "agent", id: "h1", name: "Explore", label: "Look around", state: "done", blocks: [{ type: "text", text: "Found it." }], tokens: 1200, ms: 900 },
+      { type: "agent", id: "h1", name: "Explore", label: "Look around", state: "done", blocks: [{ type: "text", text: "Found it." }], tokens: 1200, ms: 900, report: "It is in a.ts." },
       { type: "agent", id: "h2", name: "Explore", label: "Look around", state: "running", blocks: [{ type: "tool", kind: "run", label: "ls", id: "x", running: false, output: "a.ts" }] },
     ]);
     applyEvent(chat, { type: "end", chat: CHAT, turn: "t1", state: "stopped" });
     expect(agents(chat)[0]!.blocks[2]).toEqual({ type: "agent", id: "h2", name: "Explore", label: "Look around", state: "stopped", blocks: [{ type: "tool", kind: "run", label: "ls", id: "x", output: "a.ts" }] });
+  });
+
+  it("leaves a helper that was sent to the background running when its turn ends well, and only then", () => {
+    const begin: ChatEvent[] = [
+      { type: "start", chat: CHAT, turn: "t1" },
+      { type: "agent", chat: CHAT, turn: "t1", block: helper("bg") },
+      { type: "agent", chat: CHAT, turn: "t1", block: helper("fg") },
+      { type: "agent-patch", chat: CHAT, turn: "t1", id: "bg", patch: { background: true, doing: "Counting" } },
+    ];
+    const state = (chat: Chat, id: string): string | undefined => (agents(chat)[0]!.blocks.find((b) => b.type === "agent" && b.id === id) as SubagentBlock | undefined)?.state;
+    const well = play([...begin, { type: "end", chat: CHAT, turn: "t1", state: "done" }]);
+    expect([state(well, "bg"), state(well, "fg")]).toEqual(["running", "stopped"]);
+    // How it ended arrives after the turn has, and still lands.
+    applyEvent(well, { type: "agent-patch", chat: CHAT, turn: "t1", id: "bg", patch: { state: "done", report: "12 files" } });
+    expect(agents(well)[0]!.blocks[0]).toMatchObject({ state: "done", report: "12 files", background: true });
+    expect(agents(well)[0]!.state).toBe("done");
+    // A turn that was stopped or failed took its process, and so its helpers, with it.
+    for (const how of ["stopped", "failed"] as const) {
+      const cut = play([...begin, { type: "end", chat: CHAT, turn: "t1", state: how }]);
+      expect([state(cut, "bg"), state(cut, "fg")]).toEqual(["stopped", "stopped"]);
+    }
+    // And nothing is running in a chat read back from disk.
+    const stored = play([...begin, { type: "end", chat: CHAT, turn: "t1", state: "done" }]);
+    settleBlocks(agents(stored)[0]!);
+    expect(state(stored, "bg")).toBe("stopped");
   });
 
   it("keeps only a helper's latest steps and counts the rest", () => {

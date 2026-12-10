@@ -403,7 +403,8 @@ export class App {
       return;
     }
     // An undo comes after its turn has ended and been let go of: the chat is found by the turn it holds.
-    const chat = s.turns.get(e.turn) ?? (e.type === "undone" ? s.chats.list().find((c) => c.items.some((i) => i.kind === "agent" && i.id === e.turn))?.id : undefined);
+    // So does the news that a helper sent off in an earlier turn has finished.
+    const chat = s.turns.get(e.turn) ?? (e.type === "undone" || e.type === "agent-patch" ? s.chats.list().find((c) => c.items.some((i) => i.kind === "agent" && i.id === e.turn))?.id : undefined);
     if (!chat) return;
     switch (e.type) {
       case "end":

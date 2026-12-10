@@ -84,6 +84,8 @@ function validBlock(b: unknown): boolean {
       if (typeof block.id !== "string" || typeof block.name !== "string" || typeof block.label !== "string" || !Array.isArray(block.blocks)) return false;
       block.blocks = block.blocks.filter((n) => validBlock(n) && ((n as { type: unknown }).type === "text" || (n as { type: unknown }).type === "tool"));
       if (block.state !== "done" && block.state !== "failed" && block.state !== "running") block.state = "stopped";
+      if (block.report !== undefined && typeof block.report !== "string") delete block.report;
+      if (block.background !== undefined && block.background !== true) delete block.background;
       return true;
     }
     case "mark":

@@ -112,6 +112,22 @@ describe("reading what the CLI says a session offers", () => {
     expect(caps.version).toBe("9.9.9");
   });
 
+  it("names the plugins from what they brought until a turn lists them in full", () => {
+    let caps = mergeCapabilities(noCapabilities(), {
+      initialize: fromInitialize({ commands: [{ name: "tools:deploy", description: "Ships" }, { name: "shout", description: "Loud" }], agents: [{ name: "review:critic", description: "Reads closely" }] }),
+    });
+    expect(caps.complete).toBeUndefined();
+    expect(caps.plugins).toEqual([{ name: "review" }, { name: "tools" }]);
+    caps = mergeCapabilities(caps, { servers: fromMcpStatus({ mcpServers: [{ name: "plugin:tracker:issues", status: "needs-auth" }, { name: "notes", status: "connected" }] }) });
+    expect(caps.plugins.map((p) => p.name)).toEqual(["review", "tools", "tracker"]);
+    // The first turn says which are really there, with their versions; from then on that list stands.
+    caps = mergeCapabilities(caps, { init: fromInit({ slash_commands: ["tools:deploy", "shout"], plugins: [{ name: "tools", source: "tools@local", version: "1.2.0" }] }) });
+    expect(caps.complete).toBe(true);
+    expect(caps.plugins).toEqual([{ name: "tools", source: "tools@local", version: "1.2.0" }]);
+    caps = mergeCapabilities(caps, { servers: fromMcpStatus({ mcpServers: [{ name: "plugin:tracker:issues", status: "connected" }] }) });
+    expect(caps.plugins).toEqual([{ name: "tools", source: "tools@local", version: "1.2.0" }]);
+  });
+
   it("makes something harmless of anything at all", () => {
     for (const junk of [null, undefined, 7, "x", [], [[]], { commands: "no", agents: 5, mcpServers: { a: 1 } }, { commands: [[], 3, "x", { name: {} }], skills: [null, { name: "x" }], plugins: [5], mcp_servers: [null, 5, "x", {}] }]) {
       expect(() => mergeCapabilities(noCapabilities(), { initialize: fromInitialize(junk), init: fromInit(junk), servers: fromMcpStatus(junk) })).not.toThrow();
@@ -244,7 +260,8 @@ describe("helpers (subagents)", () => {
   it("marks a helper that failed, and one cut short by the end of the turn", async () => {
     const t = await e.turn("fails", [{ id: "f1", agent: { type: "counter", description: "Will fail", fails: true, report: "Could not count" } }, { use: { id: "f2", name: "Agent", input: { subagent_type: "Explore", description: "Never answers" } } }]);
     const [failed, cut] = helpers(thread(e, t));
-    expect(failed).toMatchObject({ id: "f1", state: "failed" });
+    // Why it failed is kept with it: the CLI's "it ended" notice carries what the helper handed back.
+    expect(failed).toMatchObject({ id: "f1", state: "failed", report: "Could not count" });
     expect(cut).toMatchObject({ id: "f2", name: "Explore", state: "stopped" });
   });
 
@@ -254,6 +271,29 @@ describe("helpers (subagents)", () => {
     // The launch answer does not end it; the report does.
     expect(states.filter(Boolean)).toEqual(["done"]);
     expect(helpers(thread(e, t))[0]).toMatchObject({ state: "done", blocks: [{ type: "text", text: "Counted." }] });
+  });
+
+  it("lets a helper in the background outlive its turn, and takes the news of its end with a later turn", async () => {
+    const t1 = await e.turn("late", [{ id: "l1", agent: { type: "counter", description: "Slow count", background: true, late: true, report: "12 files" } }, { say: "It is counting." }]);
+    expect(e.end(t1)).toMatchObject({ state: "done" });
+    // The turn is over; the helper is not.
+    expect(helpers(thread(e, t1, "late"))[0]).toMatchObject({ id: "l1", state: "running", background: true });
+    const t2 = await e.turn("late", [{ say: "Back." }]);
+    // The news is about the earlier turn's block, and lands there.
+    expect(e.kind(t1, "agent-patch").filter((p) => p.patch.state).map((p) => [p.id, p.patch.state, p.patch.report])).toEqual([["l1", "done", "12 files"]]);
+    expect(e.kind(t2, "agent-patch")).toEqual([]);
+    expect(helpers(thread(e, t1, "late"))[0]).toMatchObject({ state: "done", report: "12 files" });
+  });
+
+  it("stops a background helper with the process it ran in", async () => {
+    const t = await e.turn("late2", [{ id: "l2", agent: { type: "counter", description: "Never back", background: true, late: true } }, { say: "Off it goes." }]);
+    expect(helpers(thread(e, t, "late2"))[0]).toMatchObject({ state: "running" });
+    e.tasks.closeChat("late2");
+    expect(helpers(thread(e, t, "late2"))[0]).toMatchObject({ state: "stopped" });
+    // Said once: closing again has nothing more to report.
+    const said = e.kind(t, "agent-patch").length;
+    e.tasks.closeChat("late2");
+    expect(e.kind(t, "agent-patch")).toHaveLength(said);
   });
 
   it("puts a helper's request for permission to the user, saying who is asking", async () => {

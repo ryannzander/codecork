@@ -61,6 +61,11 @@ export interface Capabilities {
   version?: string;
   /** False until a process has answered: the lists are empty because nothing is known yet, not because there is nothing. */
   known: boolean;
+  /**
+   * True once a chat has had a turn. Only then has the CLI said which commands are skills and listed its plugins
+   * in full; before that the plugins are the ones whose names show up in front of a command, helper or server.
+   */
+  complete?: boolean;
 }
 
 export function noCapabilities(): Capabilities {
@@ -208,6 +213,7 @@ export function mergeCapabilities(
       next.agents = init.agents.map((n) => have.get(n) ?? { name: n, description: "", source: pluginOf(n) });
     }
     next.plugins = init.plugins;
+    next.complete = true;
     next.terminalOnly = init.terminalOnly;
     next.version = init.version ?? next.version;
     // `mcp_status` knows more about each server (why it failed, how many tools): keep that where the state has not changed.
@@ -219,5 +225,16 @@ export function mergeCapabilities(
   }
   if (more.servers) next.servers = more.servers;
   next.servers = next.servers.filter((s) => !OWN.has(s.name));
+  if (!next.complete) {
+    // Nothing has listed the plugins yet, but what they brought carries their names.
+    const names = new Set<string>();
+    for (const c of next.commands) if (pluginOf(c.name)) names.add(pluginOf(c.name));
+    for (const a of next.agents) if (pluginOf(a.name)) names.add(pluginOf(a.name));
+    for (const s of next.servers) {
+      const plugin = /^plugin:([^:]+):/.exec(s.name)?.[1];
+      if (plugin) names.add(plugin);
+    }
+    next.plugins = [...names].sort().map((n) => ({ name: n }));
+  }
   return next;
 }
