@@ -10,7 +10,10 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { titleFrom, transcript, type Chat, type ChatEvent, type Usage } from "../core/chat";
 import type { ContentBlock } from "../core/claude/process";
-import { DevServer, hasDevScript } from "../core/devServer";
+import { DevServer } from "../core/devServer";
+import { folderProbe } from "../core/probe";
+import { detect } from "../core/stacks";
+import { resolveRun, type Resolved } from "./run";
 import { clampEffort, EFFORTS, MODELS, PERMISSIONS, type Effort, type Permission } from "../core/models";
 import { listening } from "../core/net";
 import { findNextRoot, projectContext } from "../core/project";
@@ -48,6 +51,11 @@ export interface AppOptions {
    * instruction files to the agent, so a folder that arrived from somewhere else must not start by itself.
    */
   confirmNewFolders?: boolean;
+  /**
+   * Start what detection finds in a folder without showing it first. For tests and scripted runs only: everywhere
+   * else a command that comes from a project's own files waits for the user's first look.
+   */
+  runUnasked?: boolean;
 }
 
 export interface Session {
@@ -59,6 +67,10 @@ export interface Session {
   chats: ChatStore;
   /** The dev server CodeCork runs, or undefined when the user points at their own (or there is nothing to run). */
   dev?: DevServer;
+  /** What the preview is here: what runs, what is proposed, or that there is none. */
+  run?: Resolved;
+  /** A change of the Run setting being applied; the next one waits for it. */
+  rewiring?: Promise<void>;
   external?: string;
   externalUp: boolean;
   stamped: boolean | null;
@@ -97,6 +109,10 @@ export class App {
   /** Set once everything has been saved and stopped: nothing may write after that. */
   private closed = false;
   private contexts = new Map<string, string>();
+  /** Projects CodeCork wrote itself since it started: their dev script is its own, so it needs no first look. */
+  private readonly made = new Set<string>();
+  /** What each open project is (its stack, how its preview runs), as the agent is told. */
+  private readonly notes = new Map<string, string>();
   readonly log: (line: string) => void;
   /**
    * What services hook into:
@@ -184,14 +200,18 @@ export class App {
   private preview(): AppState["preview"] {
     const s = this.session();
     if (!s) return { origin: "", state: "off", stamped: null };
+    const run = s.run?.info;
     if (s.dev) {
       const state: PreviewState = s.dev.state;
-      return { origin: s.proxy.origin, state, detail: s.dev.detail, stamped: s.stamped };
+      return { origin: s.proxy.origin, state, detail: s.dev.detail, stamped: s.stamped, run };
     }
-    if (!s.external) return { origin: s.proxy.origin, state: "off", detail: "This project has no dev script. Set the address of a running dev server to see a preview.", stamped: null };
+    if (!s.external) {
+      const detail = run?.status === "ask" ? "Have a look at what the preview would run, then start it." : "This project has no dev script or page to show. Set a run command if it has a preview.";
+      return { origin: s.proxy.origin, state: "off", detail, stamped: null, run };
+    }
     return s.externalUp
-      ? { origin: s.proxy.origin, state: "ready", stamped: s.stamped, external: s.external }
-      : { origin: s.proxy.origin, state: "off", detail: `Nothing is answering at ${s.external}. Start your dev server, then try again.`, stamped: null, external: s.external };
+      ? { origin: s.proxy.origin, state: "ready", stamped: s.stamped, external: s.external, run }
+      : { origin: s.proxy.origin, state: "off", detail: `Nothing is answering at ${s.external}. Start your dev server, then try again.`, stamped: null, external: s.external, run };
   }
 
   state(): AppState {
@@ -242,7 +262,9 @@ export class App {
       text = projectContext(dir);
       this.contexts.set(dir, text);
     }
-    return text;
+    // What the project is comes first: the agent must not assume a stack the project does not use.
+    const note = this.notes.get(dir);
+    return note ? (text ? `${note}\n\n${text}` : note) : text;
   }
 
   private engineSettings(dir: string, next: boolean): Settings {
@@ -281,7 +303,6 @@ export class App {
 
   private async startSession(dir: string): Promise<Session> {
     const next = !!findNextRoot(dir);
-    const settings = this.settings.get();
     const external = this.store.project(dir)?.devServerUrl?.trim() || undefined;
     const overlayFile = path.join(this.opts.dist, "overlay.js");
     const editor = new AppEditor(dir, (name, data) => {
@@ -323,26 +344,12 @@ export class App {
       queues: new Map(),
     };
     proxy.on("message", (msg) => tasks.onMessage(msg));
+    // Before the agent's processes start: they are told what the project is.
+    this.wirePreview(session);
     await tasks.start();
     const port = await proxy.start();
 
-    if (!external && hasDevScript(dir)) {
-      const stampDir = this.opts.stampDir ?? path.join(this.opts.dist, "stamp");
-      const preload = next && settings.stamping ? path.join(stampDir, "preload.cjs") : undefined;
-      const dev = new DevServer({ root: dir, preload, log: this.log });
-      session.dev = dev;
-      dev.on("state", (state) => {
-        if (state === "ready") proxy.setTarget(dev.url);
-        else session.stamped = null;
-        if (this.current === dir) this.push("preview", "state", { state });
-        this.pushState();
-      });
-      dev.on("log", (text) => {
-        session.logs = (session.logs + text).slice(-LOG_TAIL);
-        if (this.current === dir) this.push("preview", "log", { text });
-      });
-    }
-    this.log(`session for ${dir}: proxy on ${proxy.origin} (port ${port}) -> ${external ?? (session.dev ? "managed dev server" : "nothing")}`);
+    this.log(`session for ${dir}: proxy on ${proxy.origin} (port ${port}) -> ${session.external ?? (session.dev ? "managed dev server" : "nothing")}`);
     if (this.disposed) {
       tasks.dispose();
       void proxy.stop();
@@ -350,6 +357,88 @@ export class App {
     }
     this.sessions.set(dir, session);
     return session;
+  }
+
+  /**
+   * Works out what the project's preview is and builds what runs it. Nothing is started here, and a command that
+   * came from the project's files is not even built until the user has approved it (see host/run.ts).
+   */
+  private wirePreview(session: Session): void {
+    const dir = session.root;
+    const made = this.made.has(dir);
+    const run = resolveRun(this.store, dir, { unasked: this.opts.runUnasked || made });
+    // Written by CodeCork a moment ago: remember the approval, so the project also starts by itself next time.
+    if (made && run.info.status === "ok" && run.info.config && !this.store.project(dir)?.run) this.store.patch(dir, { run: { ...run.info.config, auto: true } });
+    session.run = run;
+    this.notes.set(dir, run.note);
+    session.dev = undefined;
+    session.stamped = null;
+    session.externalUp = false;
+    session.external = run.info.status === "own" ? run.info.config?.url : undefined;
+    // Port 9 (discard) while there is nothing to show: the shell has its own states for that.
+    session.proxy.setTarget(session.external ?? "http://127.0.0.1:9");
+    if (!run.spec) return;
+    const stampDir = this.opts.stampDir ?? path.join(this.opts.dist, "stamp");
+    // The stamps name files relative to the folder the server runs in, so they are only used when that is the project.
+    const preload = session.next && this.settings.get().stamping && run.spec.kind === "command" && samePath(run.spec.cwd, dir) ? path.join(stampDir, "preload.cjs") : undefined;
+    const dev = new DevServer({ root: dir, preload, log: this.log, run: run.spec });
+    session.dev = dev;
+    dev.on("state", (state) => {
+      if (session.dev !== dev) return;
+      if (state === "ready") session.proxy.setTarget(dev.url);
+      else session.stamped = null;
+      if (this.current === dir) this.push("preview", "state", { state });
+      this.pushState();
+    });
+    dev.on("log", (text) => {
+      if (session.dev !== dev) return;
+      session.logs = (session.logs + text).slice(-LOG_TAIL);
+      if (this.current === dir) this.push("preview", "log", { text });
+    });
+    dev.on("installed", (command: string) => {
+      // An install with nothing on disk to check for is not repeated on every start.
+      const stored = this.store.project(dir)?.run;
+      if (stored && stored.install === command) this.store.patch(dir, { run: { ...stored, installed: command } });
+    });
+  }
+
+  /**
+   * The Run setting changed: stops what was running and wires the preview again. Chats and the agent are left
+   * alone, so this is safe while a turn runs.
+   */
+  rewirePreview(dir: string): Promise<void> {
+    const s = this.sessions.get(dir);
+    if (!s) return Promise.resolve();
+    const step = async (): Promise<void> => {
+      const old = s.dev;
+      s.dev = undefined;
+      await old?.stop().catch(() => undefined);
+      if (this.sessions.get(dir) !== s || this.disposed) return;
+      s.logs = "";
+      this.wirePreview(s);
+      // Spare agent processes were told about the old setting.
+      s.tasks.refresh();
+      if (this.current === dir) {
+        this.push("preview", "state", { state: "off" });
+        void this.startPreview(s);
+      }
+      this.pushState();
+    };
+    // One at a time: two changes in a row must not leave a server running that nothing points at.
+    const turn = (s.rewiring ?? Promise.resolve()).then(step, step);
+    s.rewiring = turn;
+    void turn.finally(() => {
+      if (s.rewiring === turn) s.rewiring = undefined;
+    });
+    return turn;
+  }
+
+  /** Looks at a project again where nothing runs yet: the agent may just have given it something to run. */
+  refreshRun(dir: string): void {
+    const s = this.sessions.get(dir);
+    if (!s || s.dev || s.external || s.rewiring) return;
+    const fresh = resolveRun(this.store, dir, { unasked: this.opts.runUnasked || this.made.has(dir) });
+    if (JSON.stringify(fresh.info) !== JSON.stringify(s.run?.info)) void this.rewirePreview(dir);
   }
 
   private async startPreview(s: Session, restart = false): Promise<void> {
@@ -540,6 +629,7 @@ export class App {
       return { error: `Could not create the project: ${(err as Error).message}` };
     }
     this.log(`new project at ${dir}`);
+    this.made.add(dir);
     const opened = await this.openProject(dir, true);
     if ("error" in opened) return opened;
     if ("confirm" in opened) return { error: "Could not open the new project" };
@@ -564,8 +654,9 @@ export class App {
       return { error: "That folder no longer exists" };
     }
     if (!stat.isDirectory()) return { error: "That is a file, not a folder" };
-    // A monorepo: work in the Next.js app inside it.
-    const dir = findNextRoot(picked) ?? picked;
+    // A monorepo: work in the Next.js app inside it, unless several apps qualify. Then the folder itself is the
+    // project, and its Run setting says which app the preview shows.
+    const dir = (severalApps(picked) ? null : findNextRoot(picked)) ?? picked;
     if (this.current && samePath(this.current, dir)) return { ok: true };
     // A folder already in the list has been opened before; a new one waits for a yes.
     if (this.opts.confirmNewFolders && trusted !== true && !this.store.project(dir)) return { confirm: dir };
@@ -874,6 +965,14 @@ export class App {
     this.store.flush();
     this.closed = true;
     this.listeners.clear();
+  }
+}
+
+function severalApps(dir: string): boolean {
+  try {
+    return detect(folderProbe(dir)).pick;
+  } catch {
+    return false;
   }
 }
 

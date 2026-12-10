@@ -28,6 +28,8 @@ async function main(): Promise<void> {
     token: arg("token"),
     open: arg("open"),
     confirmNewFolders: true,
+    // For scripted runs: start a project's detected command without the first look.
+    runUnasked: process.argv.includes("--trust-run"),
     fresh: process.argv.includes("--fresh"),
     log,
   });

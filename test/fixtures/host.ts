@@ -12,6 +12,7 @@ import type { Chat, ChatEvent } from "../../src/core/chat";
 import { App, type Platform } from "../../src/host/app";
 import { Server } from "../../src/host/server";
 import { filesService } from "../../src/host/services/files";
+import { runService } from "../../src/host/services/run";
 import type { AppApi, AppState, ToShell } from "../../src/shell/protocol";
 import { FAKE, script, tmp, waitFor } from "./harness";
 
@@ -43,6 +44,8 @@ export interface TestHostOptions {
   confirmNewFolders?: boolean;
   /** Skip writing settings.json (the data folder already has what the test wants). */
   keepSettings?: boolean;
+  /** Show a project's detected command before its first run, as the real app does. Off here so projects just start. */
+  askRun?: boolean;
 }
 
 const running = new Set<TestHost>();
@@ -85,8 +88,9 @@ export class TestHost {
       fs.writeFileSync(file, JSON.stringify({ ...existing, claudePath: FAKE, projectsFolder, ...opts.settings }));
     }
     const logs: string[] = [];
-    const app = new App({ dataDir, dist, version: "0.0.0-test", desktop: opts.desktop, platform: opts.platform, confirmNewFolders: opts.confirmNewFolders, log: (l) => logs.push(l) });
+    const app = new App({ dataDir, dist, version: "0.0.0-test", desktop: opts.desktop, platform: opts.platform, confirmNewFolders: opts.confirmNewFolders, runUnasked: !opts.askRun, log: (l) => logs.push(l) });
     app.register("files", filesService(app));
+    app.register("run", runService(app));
     const server = new Server(app, { port: 0, token });
     const host = new TestHost(app, server, dataDir, dist, token);
     host.logs.push(...logs);

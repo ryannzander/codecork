@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { applyEvent, newChat, type Chat, type ChatEvent, type Item } from "../core/chat";
 import { JsonFile } from "./disk";
+import { cleanStoredRun, type StoredRun } from "./run";
 
 const MAX_CHATS = 60;
 const MAX_ITEMS = 600;
@@ -16,6 +17,8 @@ export interface ProjectEntry {
   rules?: string[];
   /** The user's own dev server, when they do not want CodeCork to run one. */
   devServerUrl?: string;
+  /** How the preview is started here, once the user has approved or written it. */
+  run?: StoredRun;
 }
 
 interface ProjectsFile {
@@ -222,6 +225,10 @@ export class Store {
       const url = devServerAddress(p.devServerUrl);
       if (url) p.devServerUrl = url;
       else delete p.devServerUrl;
+      // The Run setting is a command line that is started without asking again: only a well-formed one is kept.
+      const run = cleanStoredRun(p.run);
+      if (run) p.run = run;
+      else delete p.run;
     }
     if (typeof v.last !== "string") delete v.last;
   }
@@ -262,7 +269,7 @@ export class Store {
     this.projects.save();
   }
 
-  patch(dir: string, change: Partial<Pick<ProjectEntry, "rules" | "devServerUrl">>): void {
+  patch(dir: string, change: Partial<Pick<ProjectEntry, "rules" | "devServerUrl" | "run">>): void {
     const entry = this.project(dir);
     if (!entry) return;
     Object.assign(entry, change);
