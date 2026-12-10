@@ -67,15 +67,12 @@ jobs:
         if: runner.os == 'Linux'
         run: xvfb-run -a node test/app/smoke.mjs --app release/linux-unpacked/codecork
 
-      # Launches the real macOS and Windows builds too. Reported, but not yet allowed to hold back the installers.
       - name: Smoke-test the packaged app (macOS)
         if: runner.os == 'macOS'
-        continue-on-error: true
         run: node test/app/smoke.mjs --app release/mac-arm64/CodeCork.app/Contents/MacOS/CodeCork
 
       - name: Smoke-test the packaged app (Windows)
         if: runner.os == 'Windows'
-        continue-on-error: true
         run: node test/app/smoke.mjs --app release/win-unpacked/CodeCork.exe
 
       - uses: actions/upload-artifact@v4

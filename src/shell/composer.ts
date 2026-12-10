@@ -6,7 +6,7 @@
 import type { Usage } from "../core/chat";
 import { EFFORT_HINT, EFFORT_LABEL, modelInfo, PERMISSION_HINT, PERMISSION_LABEL, PERMISSIONS, type Effort, type ModelInfo, type Permission } from "../core/models";
 import { hint, register } from "./commands";
-import { baseName, compact, debounce, dirName, esc, fuzzy, h, iconBtn } from "./dom";
+import { baseName, compact, dirName, esc, fuzzy, h, iconBtn } from "./dom";
 import { icons } from "./icons";
 import { closePopover, menu, popover, toast } from "./menu";
 import { call } from "./rpc";
@@ -78,6 +78,8 @@ export function createComposer(opts: ComposerOptions): Composer {
   let stash = "";
   let dictation: Dictation | null = null;
   let mentionClose: (() => void) | null = null;
+  /** Redraws the model menu while it is open, so a choice shows as soon as the chat has taken it. */
+  let modelDraw: (() => void) | null = null;
 
   const thumbs = h("div", { class: "thumbs" });
   const input = h("textarea", { rows: "1", spellcheck: "false", "aria-label": "Message" });
@@ -119,7 +121,9 @@ export function createComposer(opts: ComposerOptions): Composer {
     input.style.height = "auto";
     input.style.height = `${Math.min(input.scrollHeight, 240)}px`;
   };
-  const persist = debounce(() => save(opts.draftKey, input.value || null), 500);
+  // Saved on every change: the store already spaces the writes out and flushes them when the window
+  // closes, so text typed a moment before quitting is still there next time.
+  const persist = (): void => save(opts.draftKey, input.value || null);
 
   input.value = saved(opts.draftKey, "");
   input.addEventListener("input", () => {
@@ -150,10 +154,14 @@ export function createComposer(opts: ComposerOptions): Composer {
       // Walk through earlier messages, but only from an empty box or while already walking.
       const sent = saved<string[]>("sent", []);
       if (!sent.length || (input.value && history < 0)) return;
-      if (e.key === "ArrowUp" && input.selectionStart === 0) {
+      // One press per message: the arrow walks whenever the caret has no line left to move to.
+      // Inside a recalled message of several lines it first moves through the lines, as it would anywhere.
+      const firstLine = !input.value.slice(0, input.selectionStart).includes("\n");
+      const lastLine = !input.value.slice(input.selectionEnd).includes("\n");
+      if (e.key === "ArrowUp" && firstLine) {
         if (history < 0) stash = input.value;
         history = Math.min(sent.length - 1, history + 1);
-      } else if (e.key === "ArrowDown" && history >= 0 && input.selectionEnd === input.value.length) {
+      } else if (e.key === "ArrowDown" && history >= 0 && lastLine) {
         history--;
       } else return;
       e.preventDefault();
@@ -202,7 +210,6 @@ export function createComposer(opts: ComposerOptions): Composer {
     images = [];
     history = -1;
     persist();
-    persist.flush();
     grow();
     renderThumbs();
     renderSend();
@@ -237,12 +244,18 @@ export function createComposer(opts: ComposerOptions): Composer {
               images.splice(i, 1);
               renderThumbs();
               renderSend();
+              // The pressed button is gone with its image: the keyboard goes back to the message.
+              input.focus();
             },
           }),
         ),
       ),
     );
   }
+
+  // Images still being read count towards the limit, so a batch that is too big is refused out loud
+  // instead of losing its last few without a word.
+  let reading = 0;
 
   function addImages(files: Iterable<File>): void {
     for (const file of files) {
@@ -251,11 +264,13 @@ export function createComposer(opts: ComposerOptions): Composer {
         toast(`${file.name} is too large to attach (5 MB at most)`, { bad: true });
         continue;
       }
-      if (images.length >= MAX_IMAGES) {
+      if (images.length + reading >= MAX_IMAGES) {
         toast(`Up to ${MAX_IMAGES} images per message`, { bad: true });
         break;
       }
       const reader = new FileReader();
+      reading++;
+      reader.onloadend = () => reading--;
       reader.onload = () => {
         if (typeof reader.result === "string" && images.length < MAX_IMAGES) {
           images.push(reader.result);
@@ -427,8 +442,13 @@ export function createComposer(opts: ComposerOptions): Composer {
   function modelMenu(): void {
     const el = h("div", { class: "model-menu" });
     let showOlder = !!modelInfo(opts.config().model).older;
+    let drawn = "";
     const draw = (): void => {
       const cfg = opts.config();
+      // Nothing is replaced unless something changed: a button swapped out mid-press would swallow the press.
+      const now = `${cfg.model} ${cfg.effort} ${showOlder}`;
+      if (now === drawn) return;
+      drawn = now;
       const current = modelInfo(cfg.model);
       const row = (m: ModelInfo): HTMLElement =>
         h(
@@ -498,9 +518,9 @@ export function createComposer(opts: ComposerOptions): Composer {
       const inside = el.contains(document.activeElement);
       el.replaceChildren(...parts.filter((n): n is Node => !!n));
       if (inside) (el.querySelector<HTMLElement>(`[data-key="${held}"]`) ?? el.querySelector<HTMLElement>(".item.on"))?.focus();
-      refresh();
     };
     draw();
+    modelDraw = draw;
     // Arrow keys walk the list like any menu: up and down through everything, left and right within the effort levels.
     el.addEventListener("keydown", (e) => {
       if (!["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
@@ -514,7 +534,10 @@ export function createComposer(opts: ComposerOptions): Composer {
       const next = e.key === "Home" ? 0 : e.key === "End" ? stops.length - 1 : (i + (e.key === "ArrowDown" || e.key === "ArrowRight" ? 1 : -1) + stops.length) % stops.length;
       stops[next]?.focus();
     });
-    popover(modelChip, el, { align: "right", above: true, onClose: () => document.activeElement === document.body && input.focus() });
+    popover(modelChip, el, { align: "right", above: true, onClose: () => {
+      modelDraw = null;
+      if (document.activeElement === document.body) input.focus();
+    } });
     el.querySelector<HTMLElement>(".item.on")?.focus({ preventScroll: true });
   }
 
@@ -615,6 +638,7 @@ export function createComposer(opts: ComposerOptions): Composer {
     input.placeholder = opts.placeholder();
     renderRing();
     renderSend();
+    modelDraw?.();
   }
 
   renderThumbs();

@@ -145,8 +145,8 @@ details.tool[open] .fold { transform: rotate(180deg); }
 .thumbs:empty { display: none; }
 .thumb { position: relative; width: 44px; height: 44px; border-radius: 8px; overflow: hidden; border: 1px solid var(--border-2); }
 .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.thumb button { position: absolute; top: 2px; right: 2px; width: 16px; height: 16px; border-radius: 50%; background: #000a; color: #fff; display: none; place-items: center; }
-.thumb:hover button, .thumb button:focus-visible { display: grid; }
+.thumb button { position: absolute; top: 2px; right: 2px; width: 16px; height: 16px; border-radius: 50%; background: #000a; color: #fff; display: grid; opacity: 0; place-items: center; }
+.thumb:hover button, .thumb button:focus { opacity: 1; }
 .thumb button svg { width: 10px; height: 10px; }
 
 /* ---- preview ------------------------------------------------------------- */

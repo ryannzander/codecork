@@ -369,3 +369,41 @@ describe("the socket", () => {
     await other.stop();
   });
 });
+
+describe("the address it listens on", () => {
+  it("takes the port it prefers when that is free, and any other when it is not", async () => {
+    const blocker = http.createServer();
+    await new Promise<void>((r) => blocker.listen(0, "127.0.0.1", r));
+    const taken = (blocker.address() as { port: number }).port;
+    const make = (preferPort: number): { app: App; server: Server } => {
+      const app = new App({ dataDir: tmp("codecork-data-"), dist: makeDist(), version: "0.0.0-test", log: () => undefined });
+      return { app, server: new Server(app, { preferPort, token: "t" }) };
+    };
+    const busy = make(taken);
+    try {
+      const port = await busy.server.listen();
+      expect(port).not.toBe(taken);
+      expect(port).toBeGreaterThan(0);
+      // The port the first one settled on is now free to be preferred by nobody else: a second server asks for it and is turned away too.
+      const second = make(port);
+      try {
+        expect(await second.server.listen()).not.toBe(port);
+      } finally {
+        await second.server.close();
+        await second.app.dispose();
+      }
+      await new Promise<void>((r) => blocker.close(() => r()));
+      const again = make(taken);
+      try {
+        expect(await again.server.listen()).toBe(taken);
+      } finally {
+        await again.server.close();
+        await again.app.dispose();
+      }
+    } finally {
+      await busy.server.close();
+      await busy.app.dispose();
+      if (blocker.listening) blocker.close();
+    }
+  });
+});

@@ -3,7 +3,7 @@
  * the model and effort picker, the permission modes (with plan mode's "Build it"), and the context ring.
  * What the CLI was really started with is read from the fake CLI's log.
  */
-import { AppServer, expect, script, test, until, type AppPage } from "./harness";
+import { AppServer, expect, script, test, type AppPage } from "./harness";
 
 /** A 1×1 PNG. */
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
@@ -69,16 +69,25 @@ test.describe("message box", () => {
     await app.idle(chat, 3);
     await box.press("ArrowUp");
     await expect(box).toHaveValue("FAKE:chat-plain third");
+    // One press per message, in both directions.
     await box.press("ArrowUp");
     await expect(box).toHaveValue("FAKE:chat-plain second");
     await box.press("ArrowUp");
+    await expect(box).toHaveValue("FAKE:chat-plain first");
     await box.press("ArrowUp");
     await expect(box).toHaveValue("FAKE:chat-plain first");
     await box.press("ArrowDown");
     await expect(box).toHaveValue("FAKE:chat-plain second");
     await box.press("ArrowDown");
+    await expect(box).toHaveValue("FAKE:chat-plain third");
     await box.press("ArrowDown");
     await expect(box).toHaveValue("");
+    await box.press("ArrowDown");
+    await expect(box).toHaveValue("");
+    // A recalled message can be sent again as it is.
+    await box.press("ArrowUp");
+    await expect(app.chat(chat).locator(".send")).toBeEnabled();
+    await box.press("ArrowDown");
     // With something typed the arrows are just arrows.
     await box.fill("my own text");
     await box.press("ArrowUp");
@@ -125,8 +134,7 @@ test.describe("message box", () => {
     const got = server.fake().filter((r) => r.event === "user").pop()?.text ?? "";
     expect(got).toContain("lib/format.ts");
     expect(got).toContain("components/card.tsx");
-    // The file's content went along, so the agent need not go and read it.
-    expect(got).toContain("zebracrossing");
+    expect(got).toMatch(/pointed at these files: lib\/format\.ts, components\/card\.tsx/);
   });
 
   test("an @ that matches nothing shows no list and gets in nobody's way", async ({ app }) => {
@@ -153,8 +161,17 @@ test.describe("message box", () => {
     await expect(thumbs).toHaveCount(2);
     // An image alone is enough to send.
     await expect(pane.locator(".send")).toBeEnabled();
+    await thumbs.first().hover();
     await thumbs.first().locator("button").click();
     await expect(thumbs).toHaveCount(1);
+    // The keyboard can remove one too, and lands back in the message.
+    await input.setInputFiles([{ name: "three.png", mimeType: "image/png", buffer: PNG }]);
+    await expect(thumbs).toHaveCount(2);
+    await thumbs.last().locator("button").focus();
+    await expect(thumbs.last().locator("button")).toHaveCSS("opacity", "1");
+    await app.page.keyboard.press("Enter");
+    await expect(thumbs).toHaveCount(1);
+    await expect(app.composer(chat)).toBeFocused();
 
     // Paste an image from the clipboard into the box.
     await app.composer(chat).focus();
@@ -182,6 +199,7 @@ test.describe("message box", () => {
     await input.setInputFiles(Array.from({ length: 8 }, (_v, i) => ({ name: `p${i}.png`, mimeType: "image/png", buffer: PNG })));
     await expect(pane.locator(".thumbs .thumb")).toHaveCount(6);
     await expect(app.page.locator(".toast.bad", { hasText: "Up to 6 images" })).toBeVisible();
+    await pane.locator(".thumbs .thumb").first().hover();
     await pane.locator(".thumbs .thumb button").first().click();
     await input.setInputFiles([{ name: "huge.png", mimeType: "image/png", buffer: Buffer.alloc(5_200_000, 1) }]);
     await expect(app.page.locator(".toast.bad", { hasText: "huge.png is too large" })).toBeVisible();
@@ -233,6 +251,15 @@ test.describe("model and effort", () => {
     await expect(levels).toHaveCount(0);
     await expect(menu.locator(".effort-none")).toHaveText("Haiku 4.5 has no effort setting.");
     await expect(modelChip(app, chat)).toHaveText("Haiku 4.5");
+
+    // With the older models unfolded everything is still inside the window, the effort levels included.
+    const edge = await app.page.evaluate(() => {
+      const r = document.querySelector(".popover")!.getBoundingClientRect();
+      return { top: r.top, bottom: r.bottom, height: innerHeight };
+    });
+    expect(edge.top).toBeGreaterThanOrEqual(0);
+    expect(edge.bottom).toBeLessThanOrEqual(edge.height);
+    await expect(menu.locator(".effort")).toBeInViewport({ ratio: 1 });
 
     await menu.locator(".item", { hasText: "Fable 5.2" }).click();
     await expect(levels).toHaveCount(5);
@@ -413,7 +440,7 @@ test.describe("context ring", () => {
     const pane = app.chat(chat);
     const ring = pane.locator(".composer .ring");
     await expect(ring).toBeHidden();
-    await app.send(script([{ usage: { input_tokens: 50_000, cache_creation_input_tokens: 20_000, cache_read_input_tokens: 70_000, output_tokens: 2_000 } }, { window: 200_000 }, { cost: 0.42 }, { say: "a long answer" }]));
+    await app.send(script([{ usage: { input_tokens: 48_000, cache_creation_input_tokens: 20_000, cache_read_input_tokens: 70_000, output_tokens: 2_000 } }, { window: 200_000 }, { cost: 0.42 }, { say: "a long answer" }]));
     await app.idle(chat);
     await expect(ring).toBeVisible();
     await expect(ring).toHaveAttribute("aria-label", /\d+%/);
@@ -422,7 +449,7 @@ test.describe("context ring", () => {
     await expect(usage).toBeVisible();
     await expect(usage.locator(".usage-head b")).toHaveText("70%");
     await expect(usage.locator(".usage-sub")).toHaveText("140k of 200k tokens");
-    await expect(usage.locator(".usage-row")).toHaveText(["Read from cache70k", "Written to cache20k", "New input50k", "Output2k"]);
+    await expect(usage.locator(".usage-row")).toHaveText(["Read from cache70k", "Written to cache20k", "New input48k", "Output2k"]);
     await expect(usage.locator(".usage-foot")).toHaveText("1 reply · about $0.42 at list prices");
     // Past 60% there is a word of advice, and the meter warms up.
     await expect(usage.locator(".usage-tip")).toBeVisible();
@@ -452,6 +479,5 @@ test.describe("context ring", () => {
     const second = await app.chatId();
     await expect(app.chat(second).locator(".composer .ring")).toBeHidden();
     await expect(app.chat(first).locator(".composer .ring")).toBeVisible();
-    void until;
   });
 });

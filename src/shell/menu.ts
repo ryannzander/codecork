@@ -42,17 +42,24 @@ export function popover(anchor: HTMLElement | { x: number; y: number }, content:
   const el = h("div", { class: `popover ${opts.cls ?? ""}`.trim() }, content);
   document.body.append(el);
   const a = anchor instanceof HTMLElement ? anchor.getBoundingClientRect() : new DOMRect(anchor.x, anchor.y, 0, 0);
-  const m = el.getBoundingClientRect();
   const gap = anchor instanceof HTMLElement ? 6 : 0;
-  const left = opts.align === "right" ? a.right - m.width : a.left;
-  const below = a.bottom + gap;
-  const aboveTop = a.top - m.height - gap;
-  const fitsBelow = below + m.height <= window.innerHeight - 8;
-  const fitsAbove = aboveTop >= 8;
-  const top = opts.above ? (fitsAbove || !fitsBelow ? Math.max(8, aboveTop) : below) : fitsBelow || !fitsAbove ? below : aboveTop;
-  el.style.left = `${Math.round(Math.max(8, Math.min(left, window.innerWidth - m.width - 8)))}px`;
-  el.style.top = `${Math.round(Math.max(8, Math.min(top, window.innerHeight - m.height - 8)))}px`;
-  el.style.transformOrigin = `${opts.align === "right" ? "right" : "left"} ${top < a.top ? "bottom" : "top"}`;
+  const place = (): void => {
+    // The laid-out size, which the opening animation's scaling does not touch.
+    const m = { width: el.offsetWidth, height: el.offsetHeight };
+    const left = opts.align === "right" ? a.right - m.width : a.left;
+    const below = a.bottom + gap;
+    const aboveTop = a.top - m.height - gap;
+    const fitsBelow = below + m.height <= window.innerHeight - 8;
+    const fitsAbove = aboveTop >= 8;
+    const top = opts.above ? (fitsAbove || !fitsBelow ? Math.max(8, aboveTop) : below) : fitsBelow || !fitsAbove ? below : aboveTop;
+    el.style.left = `${Math.round(Math.max(8, Math.min(left, window.innerWidth - m.width - 8)))}px`;
+    el.style.top = `${Math.round(Math.max(8, Math.min(top, window.innerHeight - m.height - 8)))}px`;
+    el.style.transformOrigin = `${opts.align === "right" ? "right" : "left"} ${top < a.top ? "bottom" : "top"}`;
+  };
+  place();
+  // Content that grows after opening (a list that unfolds) is placed again, so it never runs off the window's edge.
+  const grown = new ResizeObserver(place);
+  grown.observe(el);
   const restore = document.activeElement as HTMLElement | null;
 
   const outside = (e: Event): void => {
@@ -73,6 +80,7 @@ export function popover(anchor: HTMLElement | { x: number; y: number }, content:
     // The keyboard was in here (an item was chosen): it goes back to where it came from, not to nowhere.
     const inside = el.contains(document.activeElement);
     el.remove();
+    grown.disconnect();
     if (inside && restore?.isConnected) restore.focus?.();
     window.removeEventListener("pointerdown", outside, true);
     window.removeEventListener("keydown", key, true);
