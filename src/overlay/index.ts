@@ -6,7 +6,7 @@ import { domToJpeg } from "modern-screenshot";
 import { comboOf } from "../core/keys";
 import { WS_PATH, type Crop, type ElementInfo, type HostMessage, type Modifier, type OverlayMessage } from "../core/protocol";
 import { bounds, CLICK_SLOP, rectPath, type Point } from "./geometry";
-import { ancestorStamps, describe, refind, select } from "./select";
+import { ancestorStamps, describe, pageIsStamped, refind, select, settled } from "./select";
 import { OverlayUi } from "./ui";
 
 declare global {
@@ -17,6 +17,7 @@ declare global {
 
 const CROP_MAX = 900;
 const CROP_WAIT = 1500;
+const SOURCE_WAIT = 400;
 
 function main(): void {
   if (window.__codecork || window.top === null) return;
@@ -69,7 +70,7 @@ function main(): void {
   let lastUrl = "";
   const hello = (): void => {
     lastUrl = location.href;
-    send({ type: "hello", url: lastUrl, stamped: document.querySelector("[data-src]") !== null });
+    send({ type: "hello", url: lastUrl, stamped: pageIsStamped() });
   };
   const whenLoaded = (fn: () => void): void => {
     if (document.readyState === "complete") fn();
@@ -218,6 +219,7 @@ function main(): void {
     const { target } = selection;
     const info = describe(target);
     const parts = selection.parts.map(describe);
+    const located = settled([info, ...parts]).catch(() => undefined);
     ui.drawPath(path, path.length > 2);
 
     const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
@@ -247,6 +249,8 @@ function main(): void {
 
     const wantCrop = mode === "full" || quickCrop;
     const shot = wantCrop ? await Promise.race([crop, wait(CROP_WAIT).then(() => undefined)]) : undefined;
+    // A source map that is still on its way has had the whole time the user was typing; it gets a moment more, no longer.
+    await Promise.race([located, wait(SOURCE_WAIT)]);
     send({
       type: "task",
       id,

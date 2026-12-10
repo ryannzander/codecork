@@ -1,8 +1,8 @@
 /**
- * Local reverse proxy in front of `next dev`.
+ * Local reverse proxy in front of the project's dev server, whatever it is.
  *
  *  - HTML responses get the overlay <script> injected; nothing else is altered.
- *  - Websocket upgrades (Fast Refresh) are tunnelled through untouched.
+ *  - Websocket upgrades (hot reload channels) are tunnelled through untouched.
  *  - /__codecork/ws is the overlay's channel to the extension host.
  */
 import { EventEmitter } from "node:events";
@@ -271,6 +271,6 @@ function waitingPage(target: string, reason: string): string {
 <title>Waiting for dev server</title>
 <body style="font:14px system-ui;display:grid;place-items:center;height:100vh;margin:0;color:#888;background:#111">
 <div style="text-align:center"><div style="font-size:16px;color:#ddd">Waiting for the dev server at ${target}</div>
-<div style="margin-top:8px">Run <code>next dev</code> in a VS Code terminal. This page retries every second.</div>
+<div style="margin-top:8px">It may still be starting. This page retries every second.</div>
 <div style="margin-top:8px;opacity:.5">${reason.replace(/[<>&]/g, "")}</div></div></body>`;
 }

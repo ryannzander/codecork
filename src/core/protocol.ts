@@ -10,8 +10,50 @@ export interface Rect {
   h: number;
 }
 
+/**
+ * What the page's own framework says about where an element was written, read from what its dev build leaves on
+ * the element (React fibers, Vue component instances, Svelte and Astro locations, inspector attributes).
+ * It comes from the page, so the host checks every file against the project before using it.
+ */
+export interface SourceHint {
+  /** Who said so: "react", "vue", "svelte", "astro", "angular", "preact", "solid", "qwik" or "inspector". */
+  by: string;
+  /** The file as the page gave it: a path, or an address on the dev server. */
+  file?: string;
+  line?: number;
+  col?: number;
+  /** Components around the element, nearest first, when the framework only knows names. */
+  names?: string[];
+  /** The location is where the surrounding component is used, not where the element's own tag is written. */
+  usage?: boolean;
+  /** The location is the component's file (or an enclosing element), not the element's own tag. */
+  outer?: boolean;
+}
+
+/** A file that may hold the element, found on the host by searching the project. Always a guess. */
+export interface SourceGuess {
+  file: string;
+  line?: number;
+  /** Why it was picked, in a few words. */
+  why: string;
+}
+
 /** What the overlay knows about one DOM element. */
 export interface ElementInfo {
+  /** Where the element's framework says it was written. From the page; resolved on the host. */
+  found?: SourceHint[];
+  /** The element's id attribute. */
+  id?: string;
+  /** A few attributes that help to find it in code: name, href, alt, role and the like. */
+  attrs?: Record<string, string>;
+  /** Where it sits in the page, outermost first: "main > section.hero > h1". */
+  path?: string;
+  /** Set on the host: who located `src`/`use` when it was not CodeCork's own stamp, e.g. "React". */
+  via?: string;
+  /** Set on the host: `src` is a line found by searching, not one the page reported. */
+  likely?: boolean;
+  /** Set on the host: files that may hold the element, best first. */
+  guesses?: SourceGuess[];
   /** `data-src` on the element or its nearest stamped ancestor: file:line:col of the tag. */
   src?: string;
   /** `data-src-use`: file:line:col of the component usage that rendered it. */

@@ -281,6 +281,7 @@ export class App {
       subscriptionOnly: true,
       projectContext: this.contextFor(dir),
       next,
+      runFolder: this.sessions.get(dir)?.run?.info.config?.cwd,
     };
   }
 
