@@ -274,6 +274,9 @@ export async function newWorktreeDialog(): Promise<void> {
   void suggest();
 }
 
+/** The worktree is gone as far as git and the app go, but another program still has its folder open (Windows will not delete it then). */
+const stillThere = (folder: string): void => toast(`Its folder could not be deleted because another program is using it. Close what is open there and delete it yourself: ${folder}`, { bad: true, ms: 12000 });
+
 // ---- merging ---------------------------------------------------------------------------
 
 export async function mergeDialog(item: WorktreeInfo): Promise<void> {
@@ -335,6 +338,7 @@ export async function mergeDialog(item: WorktreeInfo): Promise<void> {
       m.close();
       const main = state.worktrees?.items.find((i) => i.main);
       const what = `Merged ${plural(r.commits, "commit")} from ${r.branch} into ${r.into}`;
+      if (r.left) stillThere(r.left);
       if (r.removed) toast(`${what} and removed the worktree`);
       else if (remove.checked) toast(`${what}. The worktree was kept: it has uncommitted changes.`, { ms: 7000 });
       else if (main && !main.current && main.branch === r.into) toast(what, { action: `Show ${r.into}`, run: () => void showWorktree(main) });
@@ -470,6 +474,7 @@ export async function removeFlow(item: WorktreeInfo, keepBranch: boolean): Promi
         return;
       }
       toast(keepBranch ? (check.branch ? `Worktree removed. The branch ${check.branch} is kept.` : "Worktree removed") : `Discarded ${name}`);
+      if (r.left) stillThere(r.left);
     } catch (err) {
       m.busy = false;
       go.disabled = cancel.disabled = false;
