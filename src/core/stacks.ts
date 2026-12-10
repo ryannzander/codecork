@@ -620,7 +620,9 @@ function nxPlans(p: Probe, folders: string[]): Plan[] {
     const project = json<{ name?: unknown; targets?: Record<string, unknown> }>(p.read(join(dir, "project.json")));
     const target = ["dev", "serve", "start"].find((t) => project?.targets && t in project.targets);
     if (!project || !target) continue;
-    const name = typeof project.name === "string" && /^[\w@./-]+$/.test(project.name) ? project.name : dir.split("/").pop()!;
+    // The name goes into a command line: only one that is plainly a name is used, wherever it came from.
+    const name = [project.name, dir.split("/").pop()].find((n): n is string => typeof n === "string" && /^[\w@.-]+(\/[\w@.-]+)*$/.test(n));
+    if (!name) continue;
     out.push({ id: "nx", label: `Nx: ${name}`, kind: "command", cwd: "", command: runBin(pm, `nx ${target} ${name}`), install: `${pm} install`, installIf: ["node_modules"], url: LOCAL, env: {}, detail: `The "${target}" target in ${dir}/project.json` });
   }
   return out;
@@ -676,6 +678,9 @@ function stackOf(p: Probe, plans: Plan[], best: Plan | null, pick: boolean): str
 
 // ---- the whole project ----------------------------------------------------------------
 
+/** Anything a shell or a command-line parser would read as more than part of a word. */
+const NOT_PLAIN = /[^\w\s@%+=:,./-]/;
+
 /** Looks a project over and says what could be run. `platform` decides names like `gradlew.bat`. */
 export function detect(p: Probe, platform: string = process.platform): Detection {
   const win = platform === "win32";
@@ -692,6 +697,9 @@ export function detect(p: Probe, platform: string = process.platform): Detection
   const plans: Plan[] = [];
   for (const plan of [...top, ...nxPlans(p, folders), ...apps]) {
     if (plans.some((o) => o.kind === plan.kind && o.cwd === plan.cwd && o.command === plan.command)) continue;
+    // The last line of defence: a file or folder name from the project that found its way into a command must
+    // not be able to add a second command to it. A Procfile line is the exception: it is a shell line as written.
+    if (plan.id !== "procfile" && (NOT_PLAIN.test(plan.command.replace(/\$PORT\b/g, "")) || NOT_PLAIN.test(plan.install))) continue;
     // Examples are there to be tried one at a time, and a page beside real tooling is build output or a
     // template: both stay choices, neither is a reason to ask which app this is.
     const aside = /^examples\//.test(plan.cwd) || (plan.kind === "static" && plan.cwd !== "" && [...top, ...apps].some((o) => o.kind === "command" && !o.offered));
@@ -706,13 +714,3 @@ export function detect(p: Probe, platform: string = process.platform): Detection
   return { plans, best, pick, stack: stackOf(p, plans, best, pick) };
 }
 
-/** A sentence for the agent about what it is working in. */
-export function stackNote(d: Detection, running: { command: string; cwd: string; kind: PlanKind | "own" | "none" } | null): string {
-  const out: string[] = [];
-  if (d.stack) out.push(`Detected stack: ${d.stack}. Follow this project's own conventions and tools; do not assume any other framework.`);
-  if (!running || running.kind === "none") out.push("This project has no live preview (it is not something a browser can show, or no run command is set). The user follows your work in the chat and the files, so say plainly what you changed and how to try it.");
-  else if (running.kind === "static") out.push(`The preview is the folder ${running.cwd || "itself"} served as plain files; it reloads when a file is saved.`);
-  else if (running.kind === "own") out.push("The preview shows a server the user runs themselves.");
-  else out.push(`The preview is started with \`${running.command}\`${running.cwd ? ` in ${running.cwd}` : ""}; CodeCork runs it.`);
-  return out.join("\n");
-}
