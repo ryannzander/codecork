@@ -1,0 +1,9 @@
+{
+  "packageManager": "pnpm@9.12.0",
+  "scripts": {
+    "dev": "nuxt dev --port 3333"
+  },
+  "dependencies": {
+    "nuxt": "4"
+  }
+}

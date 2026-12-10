@@ -1,0 +1,10 @@
+{
+  "scripts": {
+    "start": "expo start",
+    "ios": "expo start --ios"
+  },
+  "dependencies": {
+    "expo": "53",
+    "react-native": "0.79"
+  }
+}

@@ -1,15 +1,46 @@
 /**
- * The project's `next dev`, run as a child process so the user never has to
- * look at a terminal. It gets its own free port and the stamping hook.
+ * The project's preview server, run as a child process so the user never has to look at a terminal: whatever
+ * the project's Run setting says (a package script, `manage.py runserver`, `cargo run`, anything), or the
+ * built-in server for a folder of plain HTML.
+ *
+ * It installs dependencies when they are missing, offers the command a free port, and then works out where
+ * the server actually answers: the offered port, an address it printed, or as a last resort whichever port
+ * the process tree turns out to be listening on.
  */
-import { spawn, type ChildProcess } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
+import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { parseCommand, start as startCommand } from "./command";
 import { freePort, listening } from "./net";
-import { packageManager } from "./project";
+import { httpStatus, listeningPorts, processTree } from "./ports";
+import { folderProbe } from "./probe";
+import { detect } from "./stacks";
+import { StaticServer } from "./static";
 
 export type DevState = "stopped" | "installing" | "starting" | "ready" | "failed";
+
+/** What to run, as the project's Run setting has it. */
+export interface RunSpec {
+  /** "static": serve `cwd` with the built-in server; nothing is started. */
+  kind: "command" | "static";
+  /** The command line. `$PORT` stands for the port picked for it. */
+  command: string;
+  /** The folder to run in. */
+  cwd: string;
+  /** How dependencies are installed, or "" when there is nothing to install. */
+  install?: string;
+  /** The install is skipped while any of these exists (relative to `cwd`). */
+  installIf?: string[];
+  /** For an install with nothing to check: it has already run to the end once. */
+  installed?: boolean;
+  /** Where the server answers, when the user says so. Unset: found out. */
+  url?: string;
+  /** The port this kind of server usually takes: where to look first. */
+  port?: number;
+  env?: Record<string, string>;
+}
 
 export interface DevOptions {
   root: string;
@@ -18,12 +49,16 @@ export interface DevOptions {
   log: (line: string) => void;
   /** How long to wait for the server to accept connections. */
   bootTimeout?: number;
+  /** What to run. Unset: what detection proposes for the folder. */
+  run?: RunSpec;
 }
 
 interface Events {
   state: [state: DevState, detail: string | undefined];
   /** Raw output from the install and the dev script, as it arrives. */
   log: [text: string];
+  /** The install command ran to the end. */
+  installed: [command: string];
 }
 
 /** True when the folder has a package.json with a `dev` script to run. */
@@ -36,21 +71,47 @@ export function hasDevScript(root: string): boolean {
   }
 }
 
+const ANSI = /\u001b\[[0-9;]*m/g;
+const URL_SAID = /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]):(\d{2,5})/g;
+/** "Listening on port 3000", "Tomcat started on port 8080", "Running Endpoint at 127.0.0.1:4000". */
+const PORT_SAID = /\b(?:listening|running|started|serving|server)\b[^\n]{0,60}?\b(?:on|at)\b[^\n]{0,40}?(?:\bport(?:\(s\))?:?\s+|:)(\d{2,5})\b/gi;
+
+/** Every local address a server's output names, in the order it named them, written the same way. */
+export function announcedUrls(output: string): string[] {
+  const clean = output.replace(ANSI, "");
+  const out: string[] = [];
+  const add = (port: string): void => {
+    const url = `http://localhost:${port}`;
+    if (Number(port) <= 65535 && !out.includes(url)) out.push(url);
+  };
+  for (const m of clean.matchAll(URL_SAID)) add(m[1]!);
+  // An address spelled out is worth more than a port mentioned in passing.
+  for (const m of clean.matchAll(PORT_SAID)) add(m[1]!);
+  return out;
+}
+
 /** The first local URL a dev server printed, e.g. Vite's "Local: http://localhost:5173/". */
 export function announcedUrl(output: string): string | null {
-  const clean = output.replace(/\u001b\[[0-9;]*m/g, "");
+  const clean = output.replace(ANSI, "");
   const m = /https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\]):(\d{2,5})/.exec(clean);
   return m ? `http://localhost:${m[1]}` : null;
 }
+
+/** How long a silent server gets before the ports it opened are looked at instead of what it said. */
+const QUIET = 2500;
+/** Ports that answer HTTP but are a debugger, not the app. */
+const NOT_THE_APP = new Set([9229, 9230, 9231, 9232, 9233]);
 
 export class DevServer extends EventEmitter<Events> {
   state: DevState = "stopped";
   detail: string | undefined;
   url = "";
   private child: ChildProcess | undefined;
+  private files: StaticServer | undefined;
   private tail = "";
   private run = 0;
   private starting: Promise<void> | undefined;
+  private spec: RunSpec | undefined;
 
   constructor(private readonly opts: DevOptions) {
     super();
@@ -78,10 +139,20 @@ export class DevServer extends EventEmitter<Events> {
     // A start that is under way is abandoned: the next one must begin again, not wait on this one.
     this.starting = undefined;
     const child = this.child;
+    const files = this.files;
     this.child = undefined;
-    if (child) await killTree(child);
+    this.files = undefined;
+    await Promise.all([child ? killTree(child) : undefined, files?.stop()]);
     this.set("stopped");
   }
+
+  /** Runs the install command now, whether or not it looks needed, then starts again. */
+  async reinstall(): Promise<void> {
+    await this.stop();
+    this.forceInstall = true;
+    await this.start();
+  }
+  private forceInstall = false;
 
   private set(state: DevState, detail?: string): void {
     if (this.state === state && this.detail === detail) return;
@@ -90,90 +161,197 @@ export class DevServer extends EventEmitter<Events> {
     this.emit("state", state, detail);
   }
 
+  /** What the Run setting says, or what detection proposes when nobody has said. */
+  private resolveSpec(): RunSpec | null {
+    if (this.opts.run) return this.opts.run;
+    const plan = detect(folderProbe(this.opts.root)).best;
+    if (!plan) return null;
+    return { kind: plan.kind === "static" ? "static" : "command", command: plan.command, cwd: path.resolve(this.opts.root, plan.cwd), install: plan.install, installIf: plan.installIf, port: plan.port, env: plan.env };
+  }
+
   private async boot(): Promise<void> {
     const run = ++this.run;
-    const { root, log } = this.opts;
-    const pm = packageManager(root);
+    const { log } = this.opts;
     const stale = (): boolean => run !== this.run;
-
-    if (!fs.existsSync(path.join(root, "node_modules")) || (usesNext(root) && !fs.existsSync(path.join(root, "node_modules", "next")))) {
-      this.set("installing", "Installing dependencies");
-      log(`dev: ${pm} install in ${root}`);
-      const code = await this.exec(`${pm} install`, {});
-      if (stale()) return;
-      if (code !== 0) {
-        this.set("failed", `${pm} install failed: ${this.lastLine()}`);
-        return;
-      }
+    const spec = this.resolveSpec();
+    this.spec = spec ?? undefined;
+    if (!spec) {
+      this.set("failed", "There is nothing to run here. Set a run command to see a preview.");
+      return;
+    }
+    const cwd = path.resolve(this.opts.root, spec.cwd);
+    if (!fs.existsSync(cwd)) {
+      this.set("failed", `The folder to run in is not there: ${spec.cwd}`);
+      return;
     }
 
-    const port = await freePort();
+    if (spec.kind === "static") {
+      this.set("starting", "Starting the preview");
+      const files = new StaticServer({ root: cwd, log });
+      try {
+        await files.start();
+      } catch (err) {
+        this.set("failed", `The preview could not start: ${(err as Error).message}`);
+        return;
+      }
+      if (stale()) {
+        await files.stop();
+        return;
+      }
+      this.files = files;
+      this.url = files.url;
+      log(`dev: serving ${cwd} on ${this.url}`);
+      this.set("ready");
+      return;
+    }
+
+    const install = (spec.install ?? "").trim();
+    const marks = spec.installIf ?? [];
+    const needed = install && (this.forceInstall || (marks.length ? !marks.some((m) => fs.existsSync(path.resolve(cwd, m))) : !spec.installed));
+    this.forceInstall = false;
+    if (needed) {
+      this.set("installing", "Installing dependencies");
+      log(`dev: ${install} in ${cwd}`);
+      const code = await this.exec(install, cwd, {});
+      if (stale()) return;
+      if (code !== 0) {
+        this.set("failed", `${install} failed: ${this.lastLine()}`);
+        return;
+      }
+      this.emit("installed", install);
+    }
+
+    let fixed: URL | undefined;
+    try {
+      if (spec.url) fixed = new URL(spec.url);
+    } catch {
+      /* not an address: found out instead */
+    }
+    const port = fixed?.port ? Number(fixed.port) : await freePort();
     if (stale()) return;
-    this.url = `http://localhost:${port}`;
+    this.url = fixed ? fixed.origin : `http://localhost:${port}`;
     this.set("starting", "Starting the preview");
-    const env: NodeJS.ProcessEnv = { PORT: String(port), BROWSER: "none", NEXT_TELEMETRY_DISABLED: "1" };
+    const env: Record<string, string> = { PORT: String(port), BROWSER: "none", NEXT_TELEMETRY_DISABLED: "1" };
+    for (const [key, value] of Object.entries(spec.env ?? {})) env[key] = value.replace(/\$\{PORT\}|\$PORT\b/g, String(port));
     if (this.opts.preload) {
       // Forward slashes: NODE_OPTIONS treats a backslash inside quotes as an escape.
       const hook = `--require "${this.opts.preload.replace(/\\/g, "/")}"`;
       env.NODE_OPTIONS = `${process.env.NODE_OPTIONS ?? ""} ${hook}`.trim();
     }
-    log(`dev: ${pm} run dev on ${this.url}`);
+    log(`dev: ${spec.command} in ${cwd}, offered ${this.url}`);
     let exited: number | null | undefined;
     // What an earlier run (or the install) printed says nothing about where this one listens.
     this.tail = "";
-    const child = this.spawn(pm === "npm" ? "npm run dev" : `${pm} dev`, env);
+    const child = this.spawn(spec.command, cwd, env);
+    if (!child) return;
     this.child = child;
+    const startedAt = Date.now();
+    // A program that could not be started never exits; the wait below must still end.
+    child.once("error", () => (exited = 1));
     child.once("exit", (code) => {
       exited = code;
+      // Whatever it left behind goes with it: a script that ends while its server runs on would never be stopped.
+      sweep(child);
       if (this.child !== child) return;
       this.child = undefined;
       log(`dev: exited with code ${code}`);
-      this.set(code === 0 || code === null ? "stopped" : "failed", code ? `The dev server stopped: ${this.lastLine()}` : undefined);
+      if (code) this.set("failed", `The preview stopped: ${this.lastLine()}`);
+      else if (code === 0 && this.state === "starting") this.set("failed", `"${spec.command}" finished without starting a server. A preview needs a command that keeps running.`);
+      else this.set("stopped");
     });
 
-    const deadline = Date.now() + (this.opts.bootTimeout ?? 120_000);
+    const deadline = startedAt + (this.opts.bootTimeout ?? 120_000);
+    let lastScan = 0;
     while (Date.now() < deadline) {
       if (stale() || exited !== undefined) return;
-      if (await listening(this.url, 300)) {
-        if (!stale()) this.set("ready");
-        return;
-      }
-      // Not every dev server honours PORT: use the address it says it is on.
-      const said = announcedUrl(this.tail);
-      if (said && said !== this.url && (await listening(said, 300))) {
-        if (stale()) return;
-        this.url = said;
+      const found = await this.locate(child, fixed, port, startedAt, lastScan);
+      if (stale() || exited !== undefined) return;
+      if (found.scanned) lastScan = Date.now();
+      if (found.url) {
+        this.url = found.url;
+        if (found.url !== (fixed?.origin ?? `http://localhost:${port}`)) log(`dev: answering on ${found.url}`);
         this.set("ready");
         return;
       }
       await new Promise((r) => setTimeout(r, 200));
     }
-    if (!stale()) this.set("failed", "The dev server did not start in time");
+    if (!stale()) {
+      const ms = this.opts.bootTimeout ?? 120_000;
+      const waited = ms >= 90_000 ? `${Math.round(ms / 60_000)} minutes` : ms >= 1500 ? `${Math.round(ms / 1000)} seconds` : "a second";
+      this.set("failed", fixed ? `Nothing answered at ${fixed.origin} within ${waited}. Check the address in Run settings, and the log for what the command printed.` : `No server was found within ${waited}. If "${spec.command}" does start one, set its address in Run settings; the log shows what it printed.`);
+    }
   }
 
-  private spawn(command: string, env: NodeJS.ProcessEnv): ChildProcess {
-    const child = spawn(command, {
-      cwd: this.opts.root,
-      env: { ...process.env, ...env },
-      shell: true,
-      windowsHide: true,
+  /** One look for where the server answers. */
+  private async locate(child: ChildProcess, fixed: URL | undefined, port: number, startedAt: number, lastScan: number): Promise<{ url?: string; scanned?: boolean }> {
+    // The user said where: that is the only place looked at.
+    if (fixed) return (await listening(fixed.origin, 300)) ? { url: fixed.origin } : {};
+    const offered = `http://localhost:${port}`;
+    if (await listening(offered, 300)) return { url: offered };
+    // Not every server honours PORT: use the address it says it is on.
+    const said: string[] = [];
+    for (const url of announcedUrls(this.tail)) if (url !== offered && (await listening(url, 300))) said.push(url);
+    if (said.length === 1) return { url: said[0] };
+    // Several addresses were printed (its own and, say, the API it forwards to), or none: ask which ports are its own.
+    const quiet = Date.now() - startedAt > QUIET;
+    if ((said.length === 0 && !quiet) || Date.now() - lastScan < 700 || child.pid === undefined) return said.length && quiet ? { url: said[0] } : {};
+    const mine = await listeningPorts(await processTree(child.pid));
+    const owned = said.find((url) => mine.includes(Number(new URL(url).port)));
+    if (owned) return { url: owned, scanned: true };
+    if (said.length) return { url: said[0], scanned: true };
+    if (!quiet) return { scanned: true };
+    // It said nothing useful. Among the ports it opened, take one that answers like a web server.
+    const hint = this.spec?.port;
+    const order = [...mine].sort((a, b) => Number(b === hint) - Number(a === hint) || Number(NOT_THE_APP.has(a)) - Number(NOT_THE_APP.has(b)) || a - b);
+    let fallback: number | undefined;
+    for (const candidate of order.slice(0, 8)) {
+      const status = await httpStatus(candidate);
+      if (status === null) continue;
+      if (status < 400 || status === 404) return { url: `http://localhost:${candidate}`, scanned: true };
+      fallback ??= candidate;
+    }
+    return fallback !== undefined && !NOT_THE_APP.has(fallback) ? { url: `http://localhost:${fallback}`, scanned: true } : { scanned: true };
+  }
+
+  /** Starts a command line with the output captured. Reports a failure to start as a failed state and returns undefined. */
+  private spawn(command: string, cwd: string, env: Record<string, string>): ChildProcess | undefined {
+    const merged = { ...process.env, ...env };
+    const parsed = parseCommand(command, merged);
+    let child: ChildProcess;
+    try {
       // Its own process group, so the whole tree can be stopped.
-      detached: process.platform !== "win32",
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+      child = startCommand(parsed, command, { cwd, env: merged, group: true });
+    } catch (err) {
+      this.set("failed", (err as Error).message);
+      return undefined;
+    }
     const onData = (chunk: Buffer): void => {
       const text = chunk.toString("utf8");
-      this.tail = (this.tail + text).slice(-4000);
+      this.tail = (this.tail + text).slice(-8000);
       this.emit("log", text);
     };
     child.stdout?.on("data", onData);
     child.stderr?.on("data", onData);
+    child.once("error", (err: NodeJS.ErrnoException) => {
+      const program = parsed.argv[0] ?? command;
+      const text = err.code === "ENOENT" ? `${program}: command not found. Is it installed and on your PATH?` : `${program}: ${err.message}`;
+      this.tail += `\n${text}\n`;
+      this.emit("log", `${text}\n`);
+      if (this.child === child) {
+        this.child = undefined;
+        this.set("failed", text);
+      }
+    });
     return child;
   }
 
-  private exec(command: string, env: NodeJS.ProcessEnv): Promise<number | null> {
+  private exec(command: string, cwd: string, env: Record<string, string>): Promise<number | null> {
     return new Promise((resolve) => {
-      const child = this.spawn(command, env);
+      const child = this.spawn(command, cwd, env);
+      if (!child) {
+        resolve(1);
+        return;
+      }
       this.child = child;
       child.once("error", () => resolve(1));
       child.once("exit", (code) => {
@@ -184,46 +362,81 @@ export class DevServer extends EventEmitter<Events> {
   }
 
   private lastLine(): string {
-    const lines = this.tail.split(/\r?\n/).map((l) => l.replace(/\u001b\[[0-9;]*m/g, "").trim()).filter(Boolean);
-    return (lines.reverse().find((l) => /error|ERR|failed|cannot|not found/i.test(l)) ?? lines[0] ?? "no output").slice(0, 200);
+    const lines = this.tail.split(/\r?\n/).map((l) => l.replace(ANSI, "").trim()).filter(Boolean);
+    return (lines.reverse().find((l) => /error|ERR|failed|cannot|not found|exception|panic|traceback/i.test(l)) ?? lines[0] ?? "no output").slice(0, 200);
   }
 }
 
-function usesNext(root: string): boolean {
+function gone(pid: number): boolean {
   try {
-    const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")) as { dependencies?: Record<string, string>; devDependencies?: Record<string, string> };
-    return !!(pkg.dependencies?.next ?? pkg.devDependencies?.next);
+    process.kill(pid, 0);
+  } catch {
+    return true;
+  }
+  try {
+    // Linux: a process that has exited but has not been collected yet still has a number. Its state says so (Z).
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+    return stat.slice(stat.lastIndexOf(")") + 2, stat.lastIndexOf(")") + 3) === "Z";
   } catch {
     return false;
   }
 }
 
-function killTree(child: ChildProcess): Promise<void> {
-  return new Promise((resolve) => {
-    if (child.exitCode !== null || child.pid === undefined) {
-      resolve();
-      return;
-    }
-    // A dev server that ignores the polite request is not allowed to outlive the app.
-    const pid = child.pid;
-    const timer = setTimeout(() => {
+/** After a command has ended by itself: anything still running in its process group is told to stop too. */
+function sweep(child: ChildProcess): void {
+  if (process.platform === "win32" || child.pid === undefined) return;
+  try {
+    process.kill(-child.pid, "SIGTERM");
+  } catch {
+    /* nothing left in the group */
+  }
+}
+
+/** Stops a command and everything it started, politely first. Resolves when all of it is gone. */
+async function killTree(child: ChildProcess): Promise<void> {
+  const pid = child.pid;
+  if (child.exitCode !== null || child.signalCode !== null || pid === undefined) return;
+  const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+  if (process.platform === "win32") {
+    // taskkill walks the tree itself; /F because a console program has no polite way to be asked.
+    const killer = spawn("taskkill", ["/pid", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
+    killer.once("error", () => child.kill());
+    await Promise.race([exited, new Promise((r) => setTimeout(r, 5000))]);
+    return;
+  }
+  // Noted before anything is signalled: a tool that moved into a process group of its own would otherwise be missed.
+  const tree = (await processTree(pid)).filter((p) => p !== pid);
+  const signal = (sig: NodeJS.Signals): void => {
+    try {
+      process.kill(-pid, sig);
+    } catch {
       try {
-        if (process.platform !== "win32") process.kill(-pid, "SIGKILL");
-        else child.kill("SIGKILL");
+        child.kill(sig);
       } catch {
         /* already gone */
       }
-      resolve();
-    }, 3000);
-    child.once("exit", () => {
-      clearTimeout(timer);
-      resolve();
-    });
-    try {
-      if (process.platform === "win32") spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true });
-      else process.kill(-child.pid, "SIGTERM");
-    } catch {
-      child.kill();
     }
-  });
+    for (const p of tree) {
+      try {
+        process.kill(p, sig);
+      } catch {
+        /* already gone */
+      }
+    }
+  };
+  signal("SIGTERM");
+  const settled = async (ms: number): Promise<boolean> => {
+    const until = Date.now() + ms;
+    for (;;) {
+      if ((child.exitCode !== null || child.signalCode !== null) && tree.every(gone)) return true;
+      if (Date.now() >= until) return false;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+  };
+  // A dev server that ignores the polite request is not allowed to outlive the app.
+  if (!(await settled(3000))) {
+    signal("SIGKILL");
+    await settled(1000);
+  }
+  await Promise.race([exited, new Promise((r) => setTimeout(r, 500))]);
 }

@@ -1,0 +1,6 @@
+{
+  "name": "org",
+  "devDependencies": {
+    "nx": "21"
+  }
+}

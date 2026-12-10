@@ -1,0 +1,10 @@
+[package]
+name = "app"
+version = "0.1.0"
+
+[dependencies]
+leptos = "0.8"
+axum = "0.8"
+
+[package.metadata.leptos]
+site-addr = "127.0.0.1:3000"

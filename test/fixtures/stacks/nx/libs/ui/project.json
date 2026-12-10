@@ -1,0 +1,6 @@
+{
+  "name": "ui",
+  "targets": {
+    "build": {}
+  }
+}

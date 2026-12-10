@@ -227,13 +227,13 @@ describe("DevServer", () => {
     const t = make({ "node_modules/next/package.json": "{}", ".dev-mode": "crash" });
     await t.dev.start();
     await waitFor(() => t.dev.state === "failed", "the crash to be noticed");
-    expect(t.dev.detail).toBe("The dev server stopped: Error: Cannot find module 'next'");
+    expect(t.dev.detail).toBe("The preview stopped: Error: Cannot find module 'next'");
   });
 
   it("gives up on a server that never listens, and stop() ends it", async () => {
     const t = make({ "node_modules/next/package.json": "{}", ".dev-mode": "silent" }, { bootTimeout: 700 });
     await t.dev.start();
-    expect(t.states.at(-1)).toEqual(["failed", "The dev server did not start in time"]);
+    expect(t.states.at(-1)).toEqual(["failed", expect.stringMatching(/^No server was found within a second\. If "npm run dev" does start one, set its address in Run settings/)]);
     const pid = t.pid();
     expect(alive(pid)).toBe(true);
     await t.dev.stop();
