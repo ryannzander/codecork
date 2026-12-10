@@ -1,5 +1,5 @@
 /** One box that finds anything: a command, a chat, a project, a file. Type ">" for commands only, "#" to search inside files. */
-import { all as allCommands, pretty, run } from "./commands";
+import { all as allCommands, comboOf, get as getCommand, normalize, pretty, run } from "./commands";
 import { baseName, debounce, dirName, fuzzy, h } from "./dom";
 import { icons } from "./icons";
 import { call } from "./rpc";
@@ -129,8 +129,13 @@ export function openPalette(mode: PaletteMode = "all"): void {
   });
   box.addEventListener("keydown", (e) => {
     e.stopPropagation();
-    if (e.key === "Escape") done();
-    else if (e.key === "ArrowDown" || (e.key === "n" && e.ctrlKey)) {
+    // The shortcut that opened it puts it away again.
+    const combo = comboOf(e);
+    const opener = ["app.palette", "app.commands", "app.quickOpen"].some((id) => getCommand(id)?.keys?.some((k) => normalize(k) === combo));
+    if (e.key === "Escape" || opener) {
+      e.preventDefault();
+      done();
+    } else if (e.key === "ArrowDown" || (e.key === "n" && e.ctrlKey)) {
       e.preventDefault();
       if (entries.length) select((pick + 1) % entries.length);
     } else if (e.key === "ArrowUp" || (e.key === "p" && e.ctrlKey)) {

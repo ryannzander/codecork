@@ -3,7 +3,7 @@ import { EFFORT_LABEL, EFFORTS, modelInfo, PERMISSION_LABEL, PERMISSIONS } from 
 import { all as allCommands, pretty } from "./commands";
 import { debounce, h } from "./dom";
 import { icons } from "./icons";
-import { toast } from "./menu";
+import { keepTabInside, toast } from "./menu";
 import type { AppSettings } from "./protocol";
 import { app, call } from "./rpc";
 import { changed, state } from "./store";
@@ -71,6 +71,9 @@ export function openSettings(): void {
         ? state.rules.map((r) => h("div", { class: "rule" }, h("code", {}, r), h("button", { type: "button", class: "icon-btn", title: "Stop allowing this", "aria-label": `Stop allowing ${r}`, html: icons.x, onclick: () => void app.removeRule(r) })))
         : [h("div", { class: "set-detail" }, state.project ? "Nothing yet. Choose “Always allow” when the agent asks to run a command." : "Open a project to see its allowed commands.")]),
     );
+    // Removing a rule removes the button that had the keyboard. The dialog takes it, or it would fall
+    // behind the dialog, where Escape no longer closes it.
+    if (backdrop.isConnected && document.activeElement === document.body) sheet.focus({ preventScroll: true });
   };
   const version = h("span", { class: "set-detail" });
   const drawVersion = (): void => {
@@ -168,7 +171,9 @@ export function openSettings(): void {
   sheet.addEventListener("keydown", (e) => {
     e.stopPropagation();
     if (e.key === "Escape") done();
+    keepTabInside(sheet, e);
   });
+  sheet.tabIndex = -1;
   drawRules();
   drawVersion();
   document.body.append(backdrop);

@@ -134,7 +134,9 @@ export class Updater {
     this.installer = null;
     if (!(await canSelfInstall())) return null;
     // Loaded only here: it reads the packaged app's update configuration as soon as it is touched.
-    const { autoUpdater } = await import("electron-updater");
+    // It is a CommonJS module whose `autoUpdater` is a computed property, which a native `import()` only shows under `default`.
+    const mod = await import("electron-updater");
+    const autoUpdater = mod.autoUpdater ?? (mod as unknown as { default: typeof mod }).default.autoUpdater;
     autoUpdater.autoDownload = false;
     autoUpdater.autoInstallOnAppQuit = true;
     const log = (level: string) => (text?: unknown) => this.opts.log(`update: ${level}${String(text)}`);

@@ -323,6 +323,7 @@ body.dragging-tab * { cursor: grabbing !important; }
 .palette-list .detail { color: var(--text-3); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 0; }
 .palette-list .empty { padding: 16px; text-align: center; }
 
+.dialog:focus { outline: none; }
 .dialog.settings { width: min(640px, 100vw - 32px); height: min(720px, 100vh - 64px); padding: 0; gap: 0; }
 .settings .dialog-head { padding: 14px 14px 12px 20px; border-bottom: 1px solid var(--border); flex: none; }
 .settings-body { overflow-y: auto; padding: 4px 20px 20px; }

@@ -101,9 +101,18 @@ function typing(target: EventTarget | null): boolean {
   return el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable;
 }
 
+/**
+ * A dialog that wants an answer is open (settings, a question, the palette). Its keys are its own:
+ * a shortcut must not close a tab or open a terminal behind it.
+ */
+function dialogOpen(): boolean {
+  return typeof document !== "undefined" && !!document.querySelector(".backdrop");
+}
+
 /** Hands a key event to the command bound to it. Returns true when one ran. */
 export function dispatch(e: KeyboardEvent): boolean {
   if (e.isComposing || e.key === "Process") return false;
+  if (dialogOpen()) return false;
   const combo = comboOf(e);
   const ids = bindings.get(combo);
   if (!ids) return false;
@@ -127,7 +136,7 @@ export function chords(): string[] {
 
 /** Runs whatever is bound to a shortcut that was pressed somewhere the window could not see it. */
 export function runCombo(combo: string): boolean {
-  if (!/^(ctrl|meta|alt)\+/.test(combo)) return false;
+  if (!/^(ctrl|meta|alt)\+/.test(combo) || dialogOpen()) return false;
   for (const id of bindings.get(combo) ?? []) {
     const c = commands.get(id);
     if (!c || (c.when && !c.when())) continue;
