@@ -92,6 +92,17 @@ Everything is a tab: chats, the preview, files, diffs, terminals. Drag a tab ont
 
 The shortcuts keep working while the preview or a terminal has the keyboard. The full list is in Settings.
 
+## Cloud sessions
+
+A cloud session is Claude Code working on a task on Anthropic's servers, on your account. CodeCork drives it through the `claude` command and nothing else: it never reads the sign-in token and never calls the service itself.
+
+- **Start one** with the cloud button next to the permission mode in the composer (Mod+Alt+Enter), or from the Cloud tab. A dialog says what is sent (the task and the repository) and what is not (the chat so far, anything not committed and pushed), and offers to push first.
+- **The Cloud tab** lists sessions with their state (working, needs you, done, failed), repository and branch. It refreshes while you look at it and slows down or stops when you do not. The tab shows a count of sessions that finished or need you, and the app notifies you the same way it does for local chats.
+- **Opening a session** shows it as a chat tab: text, tool rows and questions as they happen. Type to steer it, answer its questions, stop a turn. After a dropped connection or a restart the tab reconnects and fills in what was missed.
+- **Bringing it back**: the strip above the chat links the pull request, shows the changes against the base branch, checks out the session's branch, or continues the session in a local chat.
+
+What works depends on the installed Claude Code. Starting a session, sending it a message, continuing it locally and fetching its branch work with the current CLI. The account-wide list and the live view need a CLI that lists cloud sessions in `claude agents --json` and streams one with `claude -p --cloud <id> --output-format stream-json`; the CLI this was built against (2.1.341) does neither, so there the list holds only sessions started or added here, and a session tab says so and offers a terminal or the browser for the live view. The tests play both kinds of CLI with `test/fixtures/cloud/fake-claude`.
+
 ## How it is put together
 
 ```
@@ -137,7 +148,7 @@ npm run test:app
 
 - **Nobody has used the macOS or Windows build by hand yet.** On CI the engine and host tests pass on all three systems, and the packaged app is launched and smoke-tested on each (window, sandbox, permissions, terminal module, updater, clean exit). The interface tests run in a browser on Linux only; the terminal tests also run on macOS CI; voice was driven on Linux only, and never with a real speech model.
 - **Builds are not signed yet.** Signing is wired up but has never run: it needs certificates only the owner can buy (see [Signed builds](#signed-builds)). Until then macOS will refuse to open the app until you clear the quarantine flag (see above), and on macOS the app cannot install updates by itself without a signature: it links to the release page instead. Windows shows a SmartScreen warning.
-- **Cloud sessions** are started through the Claude Code CLI. The sidebar lists sessions started from this app only, without live progress; open one in the browser to watch it. Continuing a session locally is one-way. On Windows this needs the native `claude.exe`, not the npm install.
+- **Cloud sessions** are started through the Claude Code CLI. With Claude Code 2.1.341 the sidebar lists sessions started from this app only, without live progress; open one in the browser or a terminal to watch it (see Cloud sessions above). The live view and the account-wide list have only been run against the test fixture, never the real service. Continuing a session locally is one-way. On Windows this needs the native `claude.exe`, not the npm install.
 - **Voice** needs to download its model from huggingface.co once. If that is blocked on your network, dictation says so and nothing else is affected.
 - **Text you have typed in the editor but not yet saved** (about half a second with autosave on) is not visible to the agent.
 

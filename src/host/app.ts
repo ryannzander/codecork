@@ -74,6 +74,15 @@ export interface Session {
 /** A named group of calls the shell can make. Methods get the call's arguments as sent. */
 export type Service = Record<string, (...args: never[]) => unknown>;
 
+/** What stands behind chats that are not run by this app's own engine. Arguments arrive checked for type only. */
+export interface RemoteChats {
+  owns(chat: string): boolean;
+  chat(id: string): Chat | undefined;
+  send(chat: string, text: string, images: string[]): Promise<{ chat: string } | { error: string }>;
+  stop(chat: string): void;
+  answer(chat: string, ask: string, allow: boolean): void;
+}
+
 const STARTER_NOTE =
   "This project was created a moment ago from CodeCork's blank starter: Next.js App Router, TypeScript, Tailwind CSS v4, and lucide-react for icons. app/page.tsx is a placeholder to replace. Dependencies may still be installing, so the preview can trail your first edits.";
 const MAX_IMAGES = 8;
@@ -105,8 +114,11 @@ export class App {
    *   "turn-end" (dir, chat)   the agent finished a turn in that project
    *   "edited" (dir, file)     the agent or the code pane changed a file
    *   "dispose" ()             the app is quitting
+   *   "windows" (count)        a window connected or went away
    */
   readonly hooks = new EventEmitter();
+  /** Chats whose turns run somewhere else (a cloud session). Whoever sets this answers for them. */
+  remote?: RemoteChats;
 
   constructor(readonly opts: AppOptions) {
     this.log = opts.log ?? (() => undefined);
@@ -133,7 +145,21 @@ export class App {
   /** Subscribes one window. Returns the unsubscribe. */
   listen(fn: (msg: ToShell) => void): () => void {
     this.listeners.add(fn);
-    return () => this.listeners.delete(fn);
+    this.hooks.emit("windows", this.listeners.size);
+    return () => {
+      this.listeners.delete(fn);
+      this.hooks.emit("windows", this.listeners.size);
+    };
+  }
+
+  /** How many windows are connected right now. */
+  get windows(): number {
+    return this.listeners.size;
+  }
+
+  /** Sends a chat event to the windows showing `root`. For chats kept outside the project's own store (see `remote`). */
+  postEvent(root: string, event: ChatEvent): void {
+    if (this.current === root && !this.disposed) this.post({ type: "event", event });
   }
 
   private post(msg: ToShell): void {
@@ -512,6 +538,7 @@ export class App {
     const images = (Array.isArray(req?.images) ? req.images : []).filter((i) => typeof i === "string" && i.startsWith("data:image/") && i.length < MAX_IMAGE_CHARS).slice(0, MAX_IMAGES);
     if (!text.trim() && images.length === 0) return { error: "Nothing to send" };
     if (req.scratch || !this.current) return this.newProject(text, images);
+    if (typeof req.chat === "string" && this.remote?.owns(req.chat)) return this.remote.send(req.chat, text, images);
     // Checked here, not when the message is used: a queued one is handed over later, where nothing could catch a bad list.
     const files = Array.isArray(req.files) ? req.files.filter((f) => typeof f === "string").slice(0, 20) : undefined;
     const s = await this.ensureSession(this.current);
@@ -635,6 +662,7 @@ export class App {
       state: () => this.state(),
       send: (req) => this.send(req),
       stop: (chat) => {
+        if (typeof chat === "string" && this.remote?.owns(chat)) return this.remote.stop(chat);
         const s = this.session();
         if (!s) return;
         // Stop means stop: what was waiting behind the turn goes too.
@@ -643,6 +671,7 @@ export class App {
         this.pushState();
       },
       answer: (chat, ask, allow, always) => {
+        if (typeof chat === "string" && this.remote?.owns(chat)) return this.remote.answer(chat, ask, !!allow);
         const s = this.session();
         if (!s) return;
         let rule: string | undefined;
@@ -673,7 +702,7 @@ export class App {
         if (effort) clean.effort = clampEffort(model, effort) ?? undefined;
         this.emit(s, { type: "config", chat: chatId, ...clean });
       },
-      chat: (chatId) => chats()?.get(chatId) ?? null,
+      chat: (chatId) => chats()?.get(chatId) ?? (typeof chatId === "string" ? this.remote?.chat(chatId) : undefined) ?? null,
       newChat: () => {
         const store = chats();
         if (!store) return null;

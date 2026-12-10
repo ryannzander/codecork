@@ -65,3 +65,89 @@
 .cl-empty p { margin: 0; }
 .cl-empty-ic { color: var(--text-4); }
 .cl-foot { flex: none; padding: 6px 8px 2px; color: var(--text-4); font-size: 11px; line-height: 1.4; }
+
+/* how a session stands */
+.cl-chip.wait { color: var(--amber); }
+.cl-chip.wait .cl-dot { background: var(--amber); }
+.cl-chip.done .cl-dot { background: var(--green); }
+.cl-unread { display: inline-block; width: 6px; height: 6px; margin-right: 6px; border-radius: 50%; background: var(--accent); vertical-align: middle; }
+.cl-sub { padding: 12px 8px 4px; color: var(--text-4); font-size: 11px; }
+.cl-check .cl-push { flex: none; align-self: center; height: 24px; padding: 0 10px; font-size: 12px; }
+.tray .to-cloud svg { width: 15px; height: 15px; }
+
+/* "Run in the cloud": what is sent */
+.dialog.cl-start-dialog { width: min(480px, 100vw - 32px); }
+.cl-dialog-input { min-height: 64px; padding: 8px 10px; border-radius: 9px; background: var(--surface); border: 1px solid var(--border-2); font-size: 13px; }
+.cl-dialog-input:focus { border-color: color-mix(in srgb, var(--accent) 60%, var(--border-2)); }
+.cl-sent { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-2); min-height: 76px; }
+.cl-sent > .spin { width: 12px; height: 12px; }
+.cl-sent-head { color: var(--text-3); font-size: 11.5px; }
+.cl-sent-row { display: flex; gap: 7px; align-items: flex-start; line-height: 1.4; overflow-wrap: anywhere; }
+.cl-sent-row i { flex: none; color: var(--text-3); margin-top: 1px; }
+.cl-sent-row svg { width: 14px; height: 14px; }
+.cl-sent-row.dim { color: var(--text-3); }
+
+/* picking the session's branch */
+.cl-pick { display: flex; flex-direction: column; gap: 1px; max-height: 260px; overflow-y: auto; }
+.cl-pick-row { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 7px; color: var(--text-2); font-family: var(--mono); font-size: 12px; text-align: left; overflow-wrap: anywhere; }
+.cl-pick-row:hover, .cl-pick-row:focus-visible { background: var(--surface-2); color: var(--text); }
+.cl-pick-row svg { width: 14px; height: 14px; }
+
+/* what the session changed */
+.dialog.cl-changes { width: min(980px, 100vw - 32px); height: min(680px, 100vh - 64px); }
+.cl-changes-sub { display: flex; align-items: center; gap: 6px; color: var(--text-3); font-size: 12px; min-width: 0; flex-wrap: wrap; }
+.cl-changes-sub svg { width: 14px; height: 14px; }
+.cl-changes-sub code { font-family: var(--mono); font-size: 11.5px; color: var(--text-2); }
+.cl-changes-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(160px, 260px) 1fr; gap: 10px; }
+.cl-files { display: flex; flex-direction: column; gap: 1px; overflow-y: auto; min-height: 0; }
+.cl-file { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-radius: 6px; font-size: 12px; color: var(--text-2); text-align: left; min-width: 0; flex: none; }
+.cl-file:hover, .cl-file:focus-visible { background: var(--surface-2); color: var(--text); }
+.cl-file.on { background: var(--surface-2); color: var(--text); }
+.cl-file .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
+.cl-file .add, .cl-diff .add { color: var(--green); }
+.cl-file .del, .cl-diff .del { color: var(--red); }
+.cl-file .bin { color: var(--text-4); font-size: 11px; }
+.cl-diff-wrap { min-width: 0; min-height: 0; overflow: auto; border: 1px solid var(--border-2); border-radius: 9px; background: var(--surface); }
+.cl-diff-wrap:focus-visible { border-color: color-mix(in srgb, var(--accent) 60%, var(--border-2)); outline: none; }
+.cl-diff { margin: 0; padding: 8px 10px; font: 11.5px/1.5 var(--mono); white-space: pre; min-width: max-content; }
+.cl-diff span { display: block; }
+.cl-diff .add { background: color-mix(in srgb, var(--green) 9%, transparent); }
+.cl-diff .del { background: color-mix(in srgb, var(--red) 9%, transparent); }
+.cl-diff .hunk { color: var(--text-3); }
+.cl-diff .meta { color: var(--text-4); }
+.cl-diff-empty { display: grid; place-items: center; height: 100%; min-height: 120px; padding: 16px; color: var(--text-3); font-size: 12px; text-align: center; }
+@media (max-width: 640px) { .cl-changes-body { grid-template-columns: 1fr; grid-template-rows: minmax(80px, 30%) 1fr; } }
+
+/* ---- a cloud session as a tab ------------------------------------------------ */
+.cloud-pane { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.cp-head { flex: none; display: flex; align-items: center; gap: 6px; min-height: 36px; padding: 4px 8px 4px 12px; border-bottom: 1px solid var(--border); font-size: 12px; color: var(--text-2); min-width: 0; flex-wrap: wrap; }
+.cp-head .grow { flex: 1; }
+.cp-head .cl-chip .spin { width: 9px; height: 9px; border-width: 1.3px; }
+.cp-title { color: var(--text-3); }
+.cp-where { display: inline-flex; align-items: center; gap: 4px; min-width: 0; color: var(--text-3); font-family: var(--mono); font-size: 11px; }
+.cp-where span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cp-where svg { width: 13px; height: 13px; }
+.cp-btn { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 8px 0 6px; border-radius: 6px; color: var(--text-2); white-space: nowrap; flex: none; }
+.cp-btn:hover, .cp-btn:focus-visible { background: var(--surface-2); color: var(--text); }
+.cp-btn svg { width: 14px; height: 14px; }
+.cp-head .icon-btn { width: 24px; height: 24px; }
+.cp-bar { flex: none; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 7px 12px; border-bottom: 1px solid var(--border); background: color-mix(in srgb, var(--amber) 5%, transparent); font-size: 12px; line-height: 1.4; color: var(--text-2); }
+.cp-bar[hidden] { display: none; }
+.cp-bar > i { flex: none; color: var(--amber); }
+.cp-bar > i.spin { width: 11px; height: 11px; }
+.cp-bar svg { width: 14px; height: 14px; }
+.cp-bar > span:not(.cp-opts):not(.cp-hint) { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
+.cp-bar .btn { height: 24px; padding: 0 10px; font-size: 12px; flex: none; }
+.cp-bar.cp-ask { background: color-mix(in srgb, var(--accent) 7%, transparent); }
+.cp-bar.cp-long > span:not(.cp-opts):not(.cp-hint) { flex-basis: calc(100% - 30px); }
+.cp-bar.cp-long > i { align-self: flex-start; margin-top: 2px; }
+.cp-bar.cp-long > i + span + .btn { margin-left: 22px; }
+.cp-q { font-weight: 500; color: var(--text); }
+.cp-opts { display: inline-flex; gap: 6px; flex-wrap: wrap; }
+.cp-hint { color: var(--text-3); }
+.cp-body { flex: 1; min-height: 0; }
+.cp-empty { display: grid; place-items: center; height: 100%; color: var(--text-3); font-size: 12px; padding: 16px; text-align: center; }
+/* The chat pane is used as it is. What only makes sense for a chat that runs on this computer is put away:
+   its model and permission, pictures, the offer to branch a turn, and the prompts for an empty local chat. */
+.cloud-pane .tray .chip, .cloud-pane .tray .ring, .cloud-pane .tray .to-cloud, .cloud-pane .tray > .icon-btn:first-child { display: none; }
+.cloud-pane .agent .foot button[aria-label="Branch a new chat from here"], .cloud-pane .plan-cta, .cloud-pane .empty-thread { display: none; }

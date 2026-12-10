@@ -10,6 +10,19 @@
  *                                            exact messages); prints "Created cloud session / View / Resume with"
  *   -p --cloud <id> [--output-format json]   the follow-up form: {ok, session_id, url} or {ok:false, session_id, error}
  *   --teleport <id> -p … --output-format json  one JSON result with the local session_id
+ *   agents --json [--all]                    the sessions on this computer, as 2.1.341 prints them
+ *   -p --cloud <id> … --output-format stream-json   refused, with the words 2.1.341 uses
+ *
+ * With FAKE_CLOUD_HOME=<dir> it also plays a CLI that CAN list and stream cloud sessions (see world.js for
+ * the pretend cloud behind it). This part is an assumption about a future CLI, not a copy of a real one:
+ *   agents --json --all                      also lists the cloud sessions: {kind:"cloud", sessionId, name,
+ *                                            status, startedAt, updatedAt, url, repo, branch, baseBranch, pr}
+ *   -p --cloud <id> --input-format stream-json --output-format stream-json …
+ *                                            replays the conversation (isReplay), then stays attached and
+ *                                            prints what happens; takes user messages, control_response
+ *                                            answers and an interrupt control_request on stdin
+ *   --cloud <task>, -p --cloud <id> <msg>    also record the session / the message in the pretend cloud
+ * More modes for it: offline (every call fails as if the network were gone; open streams drop).
  *
  * FAKE_CLOUD_MODE (or the file named by FAKE_CLOUD_MODE_FILE, read on every run) is a comma list of:
  *   signed-out, api-key, old, untrusted, setup, teleport-dirty, teleport-fail, no-auth-command
@@ -23,6 +36,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
 const { randomBytes, randomUUID } = require("node:crypto");
+const world = require("./world.js");
 
 const args = process.argv.slice(2);
 const has = (name) => args.includes(name);
@@ -180,7 +194,8 @@ async function createSession(task) {
     await sleep(500);
   }
   const id = newId();
-  const title = task.replace(/FAKE:\w+/g, "").replace(/\s+/g, " ").trim().slice(0, 50) || "Untitled";
+  const title = world.shown(task).slice(0, 50) || "Untitled";
+  if (world.enabled()) world.create({ id, title, prompt: task, ...whereAmI() });
   if (task.includes("FAKE:branch")) out("Branch feature/login is not on GitHub, so this session starts from the default branch main.\r\n");
   if (task.includes("FAKE:tui")) {
     // The same three lines, but painted like a full-screen program would paint them.
@@ -221,6 +236,13 @@ async function followUp(target) {
   if (message.includes("FAKE:archived")) fail(`cloud session ${id} is archived and cannot accept new messages`);
   if (message.includes("FAKE:missing")) fail(`Session not found: ${id}`);
   if (message.includes("FAKE:hang")) await sleep(600_000);
+  if (world.enabled()) {
+    if (mode.has("offline")) fail("fetch failed");
+    const session = world.load(id);
+    if (!session) fail(`Session not found: ${id}`);
+    if (session.archived) fail(`cloud session ${id} is archived and cannot accept new messages`);
+    world.input(id, { kind: "message", text: message.trim() });
+  }
   const url = `https://claude.ai/code/${id}?from=cli&m=0`;
   out(json ? `${JSON.stringify({ ok: true, session_id: id, url })}\n` : `Sent to cloud session.\nSession ID: ${id}\nView: ${url}\n`);
   process.exit(0);
@@ -253,8 +275,135 @@ async function teleport(target) {
   process.exit(0);
 }
 
+/** The repository and branch of the folder the CLI was run in, read from its .git the plain way. */
+function whereAmI() {
+  const read = (name) => {
+    try {
+      return fs.readFileSync(path.join(process.cwd(), ".git", name), "utf8");
+    } catch {
+      return "";
+    }
+  };
+  const repo = process.env.FAKE_CLOUD_REPO || /url = .*github\.com[:/]([\w.-]+\/[\w.-]+?)(?:\.git)?\s*$/m.exec(read("config"))?.[1];
+  const base = /ref: refs\/heads\/(\S+)/.exec(read("HEAD"))?.[1];
+  return { repo, base };
+}
+
+/** `claude agents --json`: the sessions on this computer and, with a pretend cloud, the account's cloud sessions. */
+function agents() {
+  note({ event: "agents" });
+  if (old) {
+    err("error: unknown command 'agents'\n");
+    process.exit(1);
+  }
+  const local = [{ pid: 4242, cwd: process.cwd(), kind: "interactive", startedAt: Date.now() - 60_000, sessionId: "0b7f8c1e-6a0e-4c57-9d5b-3f1f6f0a9a11", name: "local-work", status: "idle" }];
+  if (!world.enabled()) {
+    out(`${JSON.stringify(local, null, 2)}\n`);
+    return;
+  }
+  if (mode.has("signed-out") || mode.has("api-key")) {
+    err("Error: Session expired. Please run /login to sign in again.\n");
+    process.exit(1);
+  }
+  if (mode.has("offline")) {
+    err("Error: fetch failed (getaddrinfo ENOTFOUND)\n");
+    process.exit(1);
+  }
+  const now = Date.now();
+  const cloud = world.all().map((s) => {
+    const told = world.story(s, now);
+    return {
+      kind: "cloud",
+      sessionId: s.id,
+      name: s.title,
+      status: s.archived ? "archived" : told.status,
+      startedAt: s.createdAt,
+      updatedAt: told.updatedAt,
+      url: `https://claude.ai/code/${s.id}`,
+      repo: s.repo,
+      baseBranch: s.base,
+      branch: told.branch,
+      pr: told.pr,
+    };
+  });
+  out(`${JSON.stringify([...local, ...cloud], null, 2)}\n`);
+}
+
+/** The live stream of one cloud session: what happened so far, then what happens, until stdin closes. */
+async function attach(target) {
+  const id = sessionOf(target);
+  note({ event: "attach", id });
+  const refuse = (text) => {
+    err(`Error: ${text}\n`);
+    note({ event: "attach-end", id, why: text });
+    process.exit(1);
+  };
+  if (!world.enabled()) refuse("--cloud <session_id> does not support --output-format stream-json");
+  if (mode.has("signed-out") || mode.has("api-key")) refuse(`failed to attach to cloud session ${id}: Session expired. Please run /login to sign in again.`);
+  if (modes().has("offline")) refuse("fetch failed (getaddrinfo ENOTFOUND)");
+  const session = world.load(id);
+  if (!session) refuse(`Session not found: ${id}`);
+  if (session.archived) refuse(`cloud session ${id} is archived and can no longer be attached`);
+
+  const started = Date.now();
+  let sent = 0;
+  const line = (o) => out(`${JSON.stringify(o)}\n`);
+  line({ type: "system", subtype: "init", session_id: id, tools: [], model: "fake" });
+
+  let buffer = "";
+  process.stdin.setEncoding("utf8");
+  process.stdin.on("data", (chunk) => {
+    buffer += chunk;
+    let nl;
+    while ((nl = buffer.indexOf("\n")) >= 0) {
+      const raw = buffer.slice(0, nl).trim();
+      buffer = buffer.slice(nl + 1);
+      if (!raw) continue;
+      let m;
+      try {
+        m = JSON.parse(raw);
+      } catch {
+        continue;
+      }
+      note({ event: "attach-in", id, message: m });
+      if (m.type === "user") {
+        const content = m.message?.content;
+        const text = typeof content === "string" ? content : (content ?? []).filter((b) => b.type === "text").map((b) => b.text).join("\n");
+        world.input(id, { kind: "message", text });
+      } else if (m.type === "control_response") {
+        world.input(id, { kind: "answer", request: m.response?.request_id, response: m.response?.response });
+      } else if (m.type === "control_request" && m.request?.subtype === "interrupt") {
+        world.input(id, { kind: "stop" });
+        line({ type: "control_response", response: { subtype: "success", request_id: m.request_id } });
+      }
+    }
+  });
+  const bye = () => {
+    note({ event: "attach-end", id, why: "closed" });
+    process.exit(0);
+  };
+  process.stdin.on("end", bye);
+  process.stdin.on("error", bye);
+  for (const s of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(s, bye);
+
+  for (;;) {
+    if (modes().has("offline")) refuse("Lost the connection to the cloud session (ECONNRESET)");
+    // A little behind the clock, so that something sent a moment ago is in the story before it is told.
+    const now = Date.now() - 25;
+    const { events } = world.story(session, now);
+    for (; sent < events.length; sent++) {
+      const e = events[sent];
+      const replay = e.t < started;
+      // Typing is only seen by whoever was watching at the time.
+      if (e.live && replay) continue;
+      line(replay ? { ...e.msg, isReplay: true } : e.msg);
+    }
+    await sleep(20);
+  }
+}
+
 async function main() {
-  if (has("--input-format")) return passThrough();
+  if (args[0] === "agents") return agents();
   if (args[0] === "--version" || args[0] === "-v") {
     note({ event: "version" });
     out(`${old ? "1.0.20" : "2.1.341"} (Claude Code)\n`);
@@ -288,6 +437,7 @@ async function main() {
     const value = flag(cloudFlag) ?? "";
     const print = has("-p") || has("--print");
     if (isSession(value)) {
+      if (flag("--output-format") === "stream-json") return attach(value);
       if (!print) {
         err("Error: Attaching to an existing cloud session is not enabled for your account.\n");
         process.exit(1);
@@ -300,6 +450,7 @@ async function main() {
     }
     return createSession(value);
   }
+  if (has("--input-format")) return passThrough();
   if (has("--teleport")) {
     if (old) {
       err("error: unknown option '--teleport'\n");
