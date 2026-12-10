@@ -21,7 +21,8 @@ const git = service<{ original(file: string): string | null }>("git");
 const fromDisk = Annotation.define<boolean>();
 const mix = (color: string, pct: number): string => `color-mix(in srgb, var(${color}) ${pct}%, transparent)`;
 
-const diffTheme = EditorView.theme({
+/** Also the look of a pull request's file comparison (panes/prdiff.ts). */
+export const diffTheme = EditorView.theme({
   "&.cm-merge-b .cm-changedLine, .cm-inlineChangedLine": { backgroundColor: mix("--green", 11) },
   "&.cm-merge-a .cm-changedLine, .cm-deletedChunk": { backgroundColor: mix("--red", 10) },
   "&.cm-merge-b .cm-changedText": { background: mix("--green", 26), borderRadius: "2px" },

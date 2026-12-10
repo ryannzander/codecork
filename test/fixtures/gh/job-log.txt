@@ -1,0 +1,39 @@
+﻿2026-12-10T07:00:29.6150110Z Current runner version: '2.338.2'
+2026-12-10T07:00:29.6176370Z ##[group]Runner Image Provisioner
+2026-12-10T07:00:29.6177060Z Hosted Compute Agent
+2026-12-10T07:02:50.2333170Z [31m⎯⎯⎯⎯⎯⎯⎯[39m[1m[41m Failed Tests 4 [49m[22m[31m⎯⎯⎯⎯⎯⎯⎯[39m
+2026-12-10T07:02:50.2333700Z 
+2026-12-10T07:02:50.2335880Z [41m[1m FAIL [22m[49m test/host/term.test.ts[2m > [22mthe terminal[2m > [22mleaves no process, handle or listener behind after a hundred terminals
+2026-12-10T07:02:50.2349880Z [31m[1mError[22m: timed out waiting for the closed terminals' processes to go[39m
+2026-12-10T07:02:50.2350690Z [36m [2m❯[22m waitFor test/fixtures/harness.ts:[2m97:47[22m[39m
+2026-12-10T07:02:50.2433480Z     [90m 95| [39m    [35mconst[39m value [33m=[39m [35mawait[39m [34mfn[39m()[33m;[39m
+2026-12-10T07:02:50.2433840Z 
+2026-12-10T07:02:50.2552120Z     [90m 96| [39m    [35mif[39m (value) [35mreturn[39m value[33m;[39m
+2026-12-10T07:02:50.2553060Z [2m Test Files [22m [1m[31m1 failed[39m[22m[2m | [22m[1m[32m25 passed[39m[22m[90m (26)[39m
+2026-12-10T07:02:50.2572760Z     [90m 97| [39m    if (Date.now() - started > timeout) throw new Error(`timed out wai…
+2026-12-10T07:02:50.2573680Z [2m      Tests [22m [1m[31m4 failed[39m[22m[2m | [22m[1m[32m1157 passed[39m[22m[90m (1161)[39m
+2026-12-10T07:02:50.2672570Z     [90m   | [39m                                              [31m^[39m
+2026-12-10T07:02:50.2673370Z [2m   Start at [22m 07:00:56
+2026-12-10T07:02:50.2674150Z     [90m 98| [39m    [35mawait[39m [34msleep[39m([34m5[39m)[33m;[39m
+2026-12-10T07:02:50.2675120Z [2m   Duration [22m 113.82s[2m (transform 1.18s, setup 0ms, collect 3.63s, tests 193.75s, environment 4ms, prepare 1.50s)[22m
+2026-12-10T07:02:50.2675810Z     [90m 99| [39m  }
+2026-12-10T07:02:50.2675980Z 
+2026-12-10T07:02:50.2676400Z [90m [2m❯[22m test/host/term.test.ts:[2m545:7[22m[39m
+2026-12-10T07:02:50.2676660Z 
+2026-12-10T07:02:50.2676810Z 
+2026-12-10T07:02:50.2724570Z ##[error]Error: timed out waiting for the closed terminals' processes to go
+ ❯ waitFor test/fixtures/harness.ts:97:47
+ ❯ test/host/term.test.ts:545:7
+
+
+2026-12-10T07:02:50.2745720Z [31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/7]⎯[22m[39m
+2026-12-10T07:02:50.2746140Z 
+2026-12-10T07:02:50.2748790Z 
+2026-12-10T07:02:50.2750550Z ##[error]Error: timed out waiting for the closed terminals' processes to go
+ ❯ waitFor test/fixtures/harness.ts:97:47
+ ❯ test/host/term.test.ts:173:5
+
+
+2026-12-10T07:02:51.3220290Z [command]/opt/homebrew/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-10T07:02:51.4910600Z Cleaning up orphan processes
+2026-12-10T07:02:53.3149840Z ##[warning]Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4, actions/setup-node@v4. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/

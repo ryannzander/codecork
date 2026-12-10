@@ -5,6 +5,7 @@
 import "./style/main.css";
 import { registerChangesView } from "./changes";
 import { registerCloud } from "./cloud";
+import { registerPullRequests } from "./pr";
 import { hint, install, register, run } from "./commands";
 import { baseName, h } from "./dom";
 import { icons } from "./icons";
@@ -126,6 +127,7 @@ function pendingAsk(): { chat: string; ask: string } | null {
 
 registerFilesView();
 registerChangesView();
+registerPullRequests();
 registerCloud();
 
 // ---- the page ---------------------------------------------------------------------

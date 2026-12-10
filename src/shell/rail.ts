@@ -23,7 +23,7 @@ export interface RailView {
 }
 
 const views: RailView[] = [];
-const ORDER = ["chats", "files", "changes", "cloud"];
+const ORDER = ["chats", "files", "changes", "prs", "cloud"];
 const built = new Map<string, { el: HTMLElement; shown?(): void }>();
 let current = saved("rail.view", "chats");
 

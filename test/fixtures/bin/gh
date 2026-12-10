@@ -1,0 +1,448 @@
+#!/usr/bin/env node
+/**
+ * Stands in for the GitHub CLI in tests, so nothing ever reaches GitHub. It
+ * speaks only `gh api`, the one command CodeCork uses, and answers from a small
+ * pretend GitHub kept in a JSON file:
+ *
+ *   $FAKE_GH_DIR/state.json, or <the repository's .git folder>/fake-gh/state.json
+ *
+ * The objects in that file have the shapes GitHub's REST API sends (see
+ * test/fixtures/gh.ts, which builds them, and test/fixtures/gh/recorded.json,
+ * which holds answers recorded from the real API). Reads are played back from
+ * it with real paging (`per_page`, `page`); writes change it the way GitHub
+ * would, so a comment posted in a test is there on the next read.
+ *
+ * Every call is appended to log.jsonl next to the state (method, path, query,
+ * body, host, headers), which is how a test sees exactly what was asked.
+ *
+ * state.mode: "ok" (default) | "logged-out" | "offline" | "rate-limited" | "bad-token"
+ * state.graphql: "ok" (default) | "refused"
+ * state.fail: { "PUT repos/acme/widgets/pulls/3/merge": { status: 405, message: "…" } }
+ * With no state file at all it behaves like a CLI nobody has signed in to.
+ */
+const fs = require("node:fs");
+const path = require("node:path");
+
+const argv = process.argv.slice(2);
+
+function findDir() {
+  if (process.env.FAKE_GH_DIR) return process.env.FAKE_GH_DIR;
+  let dir = process.cwd();
+  for (;;) {
+    const git = path.join(dir, ".git");
+    try {
+      const stat = fs.statSync(git);
+      if (stat.isDirectory()) return path.join(git, "fake-gh");
+      // A worktree: ".git" is a file that names the real folder.
+      const m = /^gitdir: (.+)$/m.exec(fs.readFileSync(git, "utf8"));
+      if (m) return path.join(path.resolve(dir, m[1].trim()), "fake-gh");
+    } catch {
+      /* keep climbing */
+    }
+    const up = path.dirname(dir);
+    if (up === dir) return null;
+    dir = up;
+  }
+}
+
+const dir = findDir();
+const stateFile = dir ? path.join(dir, "state.json") : null;
+let state = null;
+try {
+  if (stateFile) state = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+} catch {
+  state = null;
+}
+
+const save = () => {
+  const tmp = `${stateFile}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(state, null, 1));
+  fs.renameSync(tmp, stateFile);
+};
+const note = (entry) => {
+  if (!dir) return;
+  try {
+    fs.appendFileSync(path.join(dir, "log.jsonl"), JSON.stringify(entry) + "\n");
+  } catch {
+    /* the test's folder is gone */
+  }
+};
+const die = (text, code = 1) => {
+  process.stderr.write(text.endsWith("\n") ? text : `${text}\n`);
+  process.exit(code);
+};
+
+// ---- the command line ---------------------------------------------------------------------
+
+if (argv[0] !== "api") {
+  note({ argv, refused: true });
+  die(`fake gh: only "gh api" is available here, not "gh ${argv[0] ?? ""}"`);
+}
+
+let hostname = "github.com";
+let include = false;
+let method = null;
+let input = null;
+let endpoint = null;
+const headers = {};
+for (let i = 1; i < argv.length; i++) {
+  const a = argv[i];
+  if (a === "--hostname") hostname = argv[++i];
+  else if (a === "-i" || a === "--include") include = true;
+  else if (a === "-H" || a === "--header") {
+    const h = argv[++i] ?? "";
+    headers[h.slice(0, h.indexOf(":")).trim().toLowerCase()] = h.slice(h.indexOf(":") + 1).trim();
+  } else if (a === "--method" || a === "-X") method = argv[++i];
+  else if (a === "--input") input = argv[++i];
+  else if (a.startsWith("-")) {
+    note({ argv, refused: true });
+    die(`unknown flag: ${a}`);
+  } else if (endpoint === null) endpoint = a;
+  else die(`accepts 1 arg(s), received 2`);
+}
+if (endpoint === null) die("accepts 1 arg(s), received 0");
+
+let bodyText = "";
+if (input === "-") bodyText = fs.readFileSync(0, "utf8");
+else if (input) bodyText = fs.readFileSync(input, "utf8");
+let body;
+try {
+  body = bodyText ? JSON.parse(bodyText) : undefined;
+} catch {
+  body = bodyText;
+}
+method = (method ?? (body === undefined ? "GET" : "POST")).toUpperCase();
+
+const [rawPath, rawQuery = ""] = endpoint.replace(/^\//, "").split("?");
+const query = Object.fromEntries(new URLSearchParams(rawQuery));
+note({ method, path: rawPath, query, body, host: hostname, headers, cwd: process.cwd() });
+
+// ---- answering ------------------------------------------------------------------------------
+
+function respond(status, payload, extra = {}) {
+  const text = payload === undefined ? "" : typeof payload === "string" ? payload : JSON.stringify(payload);
+  const reason = { 200: "OK", 201: "Created", 204: "No Content", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed", 409: "Conflict", 422: "Unprocessable Entity", 429: "Too Many Requests", 500: "Internal Server Error" }[status] ?? "";
+  const head = { "Content-Type": typeof payload === "string" ? "text/plain; charset=utf-8" : "application/json; charset=utf-8", "X-Github-Api-Version-Selected": "2022-11-28", "X-Ratelimit-Limit": "5000", "X-Ratelimit-Remaining": "4990", "X-Ratelimit-Reset": String(Math.floor(Date.now() / 1000) + 3000), ...extra };
+  if (include) process.stdout.write(`HTTP/2.0 ${status} ${reason}\r\n${Object.entries(head).map(([k, v]) => `${k}: ${v}`).join("\r\n")}\r\n\r\n`);
+  process.stdout.write(text);
+  if (status >= 400) {
+    let message = "";
+    try {
+      message = JSON.parse(text).message ?? "";
+    } catch {
+      /* not JSON */
+    }
+    process.stderr.write(`gh: ${message} (HTTP ${status})\n`);
+    process.exit(1);
+  }
+  process.exit(0);
+}
+
+const notFound = (doc = "https://docs.github.com/rest") => respond(404, { message: "Not Found", documentation_url: doc, status: "404" });
+
+if (!state || state.mode === "logged-out" || !(state.hosts ?? ["github.com"]).includes(hostname)) {
+  die("To get started with GitHub CLI, please run:  gh auth login\nAlternatively, populate the GH_TOKEN environment variable with a GitHub API authentication token.", 4);
+}
+if (state.mode === "offline") die(`error connecting to ${hostname === "github.com" ? "api.github.com" : hostname}\ncheck your internet connection or https://githubstatus.com`);
+if (state.mode === "bad-token") respond(401, { message: "Bad credentials", documentation_url: "https://docs.github.com/rest", status: "401" });
+if (state.mode === "rate-limited") {
+  respond(403, { message: "API rate limit exceeded for user ID 1.", documentation_url: "https://docs.github.com/rest/overview/rate-limits-for-the-rest-api", status: "403" }, { "X-Ratelimit-Remaining": "0", "X-Ratelimit-Reset": String(state.rateReset ?? Math.floor(Date.now() / 1000) + 1800) });
+}
+
+const forced = (state.fail ?? {})[`${method} ${rawPath}`];
+if (forced) respond(forced.status, { message: forced.message, ...(forced.errors ? { errors: forced.errors } : {}), documentation_url: "https://docs.github.com/rest", status: String(forced.status) }, forced.headers ?? {});
+
+const now = () => new Date(state.now ?? Date.now()).toISOString().replace(/\.\d+Z$/, "Z");
+const nextId = () => {
+  state.seq = (state.seq ?? 9000) + 1;
+  return state.seq;
+};
+const viewer = () => state.viewer ?? { login: "octo", id: 1, type: "User" };
+
+function paged(list) {
+  const per = Math.min(100, Math.max(1, Number(query.per_page) || 30));
+  const page = Math.max(1, Number(query.page) || 1);
+  return list.slice((page - 1) * per, page * per);
+}
+
+// ---- GraphQL ---------------------------------------------------------------------------------
+
+function graphql() {
+  if (state.graphql === "refused") respond(403, { message: "GitHub GraphQL is not available from this sign-in; use the REST API.", documentation_url: "https://docs.github.com/graphql" });
+  const q = String(body?.query ?? "");
+  const v = body?.variables ?? {};
+  if (/reviewThreads/.test(q) && /^query/.test(q)) {
+    const repo = state.repos?.[`${v.owner}/${v.repo}`];
+    const all = repo?.threads?.[v.number] ?? [];
+    const start = v.after ? Number(v.after) : 0;
+    const slice = all.slice(start, start + 100);
+    respond(200, {
+      data: {
+        repository: {
+          pullRequest: {
+            reviewThreads: {
+              pageInfo: { hasNextPage: start + 100 < all.length, endCursor: start + 100 < all.length ? String(start + 100) : null },
+              nodes: slice.map((t) => ({ id: t.id, isResolved: !!t.isResolved, isOutdated: !!t.isOutdated, comments: { nodes: [{ databaseId: t.root }] } })),
+            },
+          },
+        },
+      },
+    });
+  }
+  const resolving = /(un)?resolveReviewThread/.exec(q);
+  if (resolving) {
+    for (const repo of Object.values(state.repos ?? {})) {
+      for (const list of Object.values(repo.threads ?? {})) {
+        const t = list.find((x) => x.id === v.id);
+        if (!t) continue;
+        t.isResolved = !resolving[1];
+        save();
+        respond(200, { data: { [resolving[0]]: { thread: { id: t.id, isResolved: t.isResolved } } } });
+      }
+    }
+    respond(200, { data: null, errors: [{ type: "NOT_FOUND", message: `Could not resolve to a node with the global id of '${v.id}'` }] });
+  }
+  const drafting = /markPullRequestReadyForReview|convertPullRequestToDraft/.exec(q);
+  if (drafting) {
+    for (const repo of Object.values(state.repos ?? {})) {
+      const p = (repo.pulls ?? []).find((x) => x.node_id === v.id);
+      if (!p) continue;
+      p.draft = drafting[0] === "convertPullRequestToDraft";
+      p.updated_at = now();
+      save();
+      respond(200, { data: { [drafting[0]]: { pullRequest: { id: p.node_id, isDraft: p.draft } } } });
+    }
+    respond(200, { data: null, errors: [{ type: "NOT_FOUND", message: `Could not resolve to a node with the global id of '${v.id}'` }] });
+  }
+  respond(200, { data: null, errors: [{ message: "fake gh: unknown GraphQL operation" }] });
+}
+
+if (rawPath === "graphql") graphql();
+
+// ---- REST ------------------------------------------------------------------------------------
+
+if (rawPath === "user" && method === "GET") respond(200, viewer());
+
+const m = /^repos\/([^/]+)\/([^/]+)(?:\/(.*))?$/.exec(rawPath);
+if (!m) notFound();
+const full = `${m[1]}/${m[2]}`;
+const repo = state.repos?.[full];
+if (!repo) notFound("https://docs.github.com/rest/repos/repos#get-a-repository");
+const rest = m[3] ?? "";
+const list = (bag, key) => ((repo[bag] ??= {})[key] ??= []);
+const findPull = (n) => (repo.pulls ?? []).find((p) => p.number === Number(n));
+const touch = (p) => {
+  p.updated_at = now();
+};
+
+if (rest === "" && method === "GET") respond(200, repo.repo);
+if (rest === "branches" && method === "GET") respond(200, paged((repo.branches ?? []).map((name) => ({ name, protected: false }))));
+
+if (rest === "pulls" && method === "GET") {
+  let found = [...(repo.pulls ?? [])];
+  const want = query.state ?? "open";
+  if (want !== "all") found = found.filter((p) => p.state === want);
+  if (query.head) found = found.filter((p) => `${p.head.repo?.owner?.login ?? p.head.user?.login}:${p.head.ref}` === query.head);
+  if (query.base) found = found.filter((p) => p.base.ref === query.base);
+  found.sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at));
+  respond(200, paged(found));
+}
+
+if (rest === "pulls" && method === "POST") {
+  const headRef = String(body?.head ?? "").includes(":") ? String(body.head).split(":")[1] : String(body?.head ?? "");
+  const headOwner = String(body?.head ?? "").includes(":") ? String(body.head).split(":")[0] : m[1];
+  if (!body?.title || !headRef || !body?.base) respond(422, { message: "Validation Failed", errors: [{ resource: "PullRequest", code: "missing_field", field: "title" }], status: "422" });
+  if ((repo.pulls ?? []).some((p) => p.state === "open" && p.head.ref === headRef && (p.head.repo?.owner?.login ?? m[1]) === headOwner)) {
+    respond(422, { message: "Validation Failed", errors: [{ resource: "PullRequest", code: "custom", message: `A pull request already exists for ${headOwner}:${headRef}.` }], documentation_url: "https://docs.github.com/rest/pulls/pulls#create-a-pull-request", status: "422" });
+  }
+  if (!(repo.branches ?? []).includes(body.base)) respond(422, { message: "Validation Failed", errors: [{ resource: "PullRequest", field: "base", code: "invalid" }], status: "422" });
+  const number = Math.max(0, ...(repo.pulls ?? []).map((p) => p.number)) + 1;
+  const made = {
+    number,
+    id: nextId(),
+    node_id: `PR_fake${number}`,
+    html_url: `https://${hostname}/${full}/pull/${number}`,
+    state: "open",
+    title: body.title,
+    body: body.body ?? null,
+    draft: body.draft === true,
+    merged: false,
+    merged_at: null,
+    mergeable: true,
+    mergeable_state: "clean",
+    user: viewer(),
+    created_at: now(),
+    updated_at: now(),
+    head: { ref: headRef, sha: repo.shas?.[headRef] ?? "f".repeat(40), user: { login: headOwner }, repo: { full_name: `${headOwner}/${m[2]}`, owner: { login: headOwner } } },
+    base: { ref: body.base, sha: repo.shas?.[body.base] ?? "b".repeat(40), repo: { full_name: full } },
+    requested_reviewers: [],
+    requested_teams: [],
+    labels: [],
+    additions: 1,
+    deletions: 0,
+    changed_files: 1,
+    commits: 1,
+  };
+  (repo.pulls ??= []).push(made);
+  save();
+  respond(201, made);
+}
+
+const pm = /^pulls\/(\d+)(?:\/(.*))?$/.exec(rest);
+if (pm) {
+  const pull = findPull(pm[1]);
+  if (!pull) notFound("https://docs.github.com/rest/pulls/pulls#get-a-pull-request");
+  const sub = pm[2] ?? "";
+  if (sub === "" && method === "GET") respond(200, pull);
+  if (sub === "" && method === "PATCH") {
+    if (body?.state === "closed" || body?.state === "open") {
+      if (pull.merged && body.state === "open") respond(422, { message: "Validation Failed", errors: [{ resource: "PullRequest", code: "custom", field: "state", message: "state cannot be changed. The pull request is merged." }], status: "422" });
+      pull.state = body.state;
+    }
+    if (typeof body?.title === "string") pull.title = body.title;
+    if (typeof body?.body === "string") pull.body = body.body;
+    touch(pull);
+    save();
+    respond(200, pull);
+  }
+  if (sub === "commits" && method === "GET") respond(200, paged(list("commits", pull.number)));
+  if (sub === "files" && method === "GET") respond(200, paged(list("files", pull.number)));
+  if (sub === "reviews" && method === "GET") respond(200, paged(list("reviews", pull.number)));
+  if (sub === "reviews" && method === "POST") {
+    if (body?.event === "APPROVE" && pull.user.login === viewer().login) respond(422, { message: "Unprocessable Entity", errors: ["Can not approve your own pull request"], documentation_url: "https://docs.github.com/rest/pulls/reviews#create-a-review-for-a-pull-request", status: "422" });
+    if (body?.event !== "APPROVE" && !body?.body) respond(422, { message: "Unprocessable Entity", errors: ["Review cannot be blank"], status: "422" });
+    const id = nextId();
+    const review = { id, user: viewer(), state: { APPROVE: "APPROVED", REQUEST_CHANGES: "CHANGES_REQUESTED", COMMENT: "COMMENTED" }[body.event] ?? "COMMENTED", body: body.body ?? "", submitted_at: now(), commit_id: body.commit_id, html_url: `${pull.html_url}#pullrequestreview-${id}` };
+    list("reviews", pull.number).push(review);
+    touch(pull);
+    save();
+    respond(200, review);
+  }
+  if (sub === "comments" && method === "GET") respond(200, paged(list("reviewComments", pull.number)));
+  const reply = /^comments\/(\d+)\/replies$/.exec(sub);
+  if ((sub === "comments" || reply) && method === "POST") {
+    const all = list("reviewComments", pull.number);
+    const parent = reply ? all.find((c) => c.id === Number(reply[1])) : null;
+    if (reply && !parent) notFound();
+    if (!body?.body) respond(422, { message: "Validation Failed", errors: [{ resource: "PullRequestReviewComment", code: "missing_field", field: "body" }], status: "422" });
+    const id = nextId();
+    const made = {
+      id,
+      node_id: `PRRC_fake${id}`,
+      user: viewer(),
+      body: body.body,
+      created_at: now(),
+      updated_at: now(),
+      html_url: `${pull.html_url}#discussion_r${id}`,
+      path: parent ? parent.path : body.path,
+      line: parent ? parent.line : body.line,
+      original_line: parent ? parent.original_line : body.line,
+      side: parent ? parent.side : (body.side ?? "RIGHT"),
+      diff_hunk: parent ? parent.diff_hunk : "@@ -1 +1 @@",
+      commit_id: body.commit_id ?? pull.head.sha,
+      subject_type: "line",
+      ...(parent ? { in_reply_to_id: parent.in_reply_to_id ?? parent.id } : {}),
+    };
+    all.push(made);
+    if (!parent) list("threads", pull.number).push({ id: `PRRT_fake${id}`, isResolved: false, isOutdated: false, root: id });
+    touch(pull);
+    save();
+    respond(201, made);
+  }
+  if (sub === "merge" && method === "PUT") {
+    if (pull.merged) respond(405, { message: "Pull Request is not mergeable", documentation_url: "https://docs.github.com/rest/pulls/pulls#merge-a-pull-request", status: "405" });
+    if (pull.draft) respond(405, { message: "Pull Request is still a draft", status: "405" });
+    if (pull.mergeable === false) respond(405, { message: "Pull Request is not mergeable", status: "405" });
+    if (body?.sha && body.sha !== pull.head.sha) respond(409, { message: "Head branch was modified. Review and try the merge again.", status: "409" });
+    pull.state = "closed";
+    pull.merged = true;
+    pull.merged_at = now();
+    pull.merged_by = viewer();
+    pull.merge_method_used = body?.merge_method ?? "merge";
+    touch(pull);
+    save();
+    respond(200, { sha: "c".repeat(40), merged: true, message: "Pull Request successfully merged" });
+  }
+  notFound();
+}
+
+const im = /^issues\/(\d+)\/comments$/.exec(rest);
+if (im) {
+  const pull = findPull(im[1]);
+  if (!pull) notFound();
+  if (method === "GET") respond(200, paged(list("issueComments", pull.number)));
+  if (method === "POST") {
+    if (!body?.body) respond(422, { message: "Validation Failed", errors: [{ resource: "IssueComment", code: "missing_field", field: "body" }], status: "422" });
+    const id = nextId();
+    const made = { id, user: viewer(), body: body.body, created_at: now(), updated_at: now(), html_url: `${pull.html_url}#issuecomment-${id}` };
+    list("issueComments", pull.number).push(made);
+    touch(pull);
+    save();
+    respond(201, made);
+  }
+}
+
+const cm = /^commits\/([0-9a-f]{40,64})\/(check-runs|status)$/.exec(rest);
+if (cm && method === "GET") {
+  if (cm[2] === "check-runs") {
+    const runs = repo.checkRuns?.[cm[1]] ?? [];
+    respond(200, { total_count: runs.length, check_runs: paged(runs) });
+  }
+  const statuses = repo.statuses?.[cm[1]] ?? [];
+  const worst = statuses.some((s) => s.state === "failure" || s.state === "error") ? "failure" : statuses.some((s) => s.state === "pending") || statuses.length === 0 ? "pending" : "success";
+  respond(200, { state: worst, statuses, sha: cm[1], total_count: statuses.length });
+}
+
+const jm = /^actions\/jobs\/(\d+)\/logs$/.exec(rest);
+if (jm && method === "GET") {
+  const log = repo.logs?.[jm[1]];
+  if (typeof log !== "string") notFound("https://docs.github.com/rest/actions/workflow-jobs#download-job-logs-for-a-workflow-run");
+  respond(200, log);
+}
+
+const rm = /^actions\/runs\/(\d+)\/rerun-failed-jobs$/.exec(rest);
+if (rm && method === "POST") {
+  let hit = false;
+  for (const runs of Object.values(repo.checkRuns ?? {})) {
+    for (const r of runs) {
+      if (!String(r.details_url ?? "").includes(`/actions/runs/${rm[1]}/`) || r.conclusion !== "failure") continue;
+      r.status = "queued";
+      r.conclusion = null;
+      r.completed_at = null;
+      hit = true;
+    }
+  }
+  if (!hit) respond(403, { message: "This workflow run cannot be rerun because it has no failed jobs", status: "403" });
+  save();
+  respond(201, {});
+}
+
+const km = /^check-runs\/(\d+)(\/annotations)?$/.exec(rest);
+if (km && method === "GET") {
+  for (const runs of Object.values(repo.checkRuns ?? {})) {
+    const r = runs.find((x) => x.id === Number(km[1]));
+    if (r) respond(200, km[2] ? (repo.annotations?.[km[1]] ?? []) : r);
+  }
+  notFound();
+}
+
+const xm = /^compare\/([0-9a-f]{40,64})\.\.\.([0-9a-f]{40,64})$/.exec(rest);
+if (xm && method === "GET") respond(200, { merge_base_commit: { sha: repo.mergeBase?.[`${xm[1]}...${xm[2]}`] ?? xm[1] }, status: "ahead", ahead_by: 1, behind_by: 0, total_commits: 1 });
+
+const fm = /^contents\/(.+)$/.exec(rest);
+if (fm && method === "GET") {
+  const file = repo.contents?.[`${query.ref}:${decodeURIComponent(fm[1])}`];
+  if (typeof file !== "string") notFound("https://docs.github.com/rest/repos/contents#get-repository-content");
+  respond(200, file, { "Content-Type": "application/vnd.github.raw+json; charset=utf-8" });
+}
+
+const dm = /^git\/refs\/heads\/(.+)$/.exec(rest);
+if (dm && method === "DELETE") {
+  const name = decodeURIComponent(dm[1]);
+  if (!(repo.branches ?? []).includes(name)) respond(422, { message: "Reference does not exist", status: "422" });
+  repo.branches = repo.branches.filter((b) => b !== name);
+  save();
+  respond(204);
+}
+
+notFound();
