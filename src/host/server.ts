@@ -191,8 +191,10 @@ export class Server {
     req.on("data", (chunk: Buffer) => {
       size += chunk.length;
       if (size > LAST_WORDS_LIMIT) {
-        res.writeHead(413).end();
-        req.destroy();
+        if (res.headersSent) return;
+        // Answered and then hung up on: the rest is not read, and the connection is not kept for a next request
+        // that would find it gone.
+        res.writeHead(413, { connection: "close" }).end(() => req.destroy());
         return;
       }
       parts.push(chunk);

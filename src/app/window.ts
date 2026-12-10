@@ -227,8 +227,11 @@ export function createWindow(opts: WindowOptions): AppWindow {
     }
   };
   wc.on("did-finish-load", () => void matchPage());
-  // The page learns of a theme change at the same moment this does: let it restyle first.
-  const retheme = (): void => void setTimeout(() => void matchPage(), 150);
+  // The page learns of a theme change at the same moment this does, and makes it as a short cross-fade when it
+  // next draws: look once it has usually restyled, and again after the fade, in case it was slow to start.
+  const retheme = (): void => {
+    for (const ms of [150, 500, 1200]) setTimeout(() => void matchPage(), ms);
+  };
 
   // ---- when it goes wrong ---------------------------------------------------------
 
