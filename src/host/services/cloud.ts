@@ -11,8 +11,8 @@
  *   teleport  `claude --teleport <id> --output-format json -p "<recap request>"`: the CLI copies the conversation to this
  *             machine and checks out its branch; the local session id it reports becomes a normal chat.
  *
- * The CLI has no way to ask how a cloud session is doing without a terminal, so the list shows what is
- * known here (started, continued locally, archived or gone when a follow-up says so) and links out.
+ * What the sessions are doing, their conversations as live chats, and bringing their branches back are in
+ * cloud-live.ts; this file is starting, sending, moving a session here, and the list this project keeps.
  */
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import * as fs from "node:fs";
@@ -21,6 +21,14 @@ import type { AgentItem, Chat, UserItem } from "../../core/chat";
 import type { App, Service } from "../app";
 import { JsonFile } from "../disk";
 import { id as newId, projectKey } from "../store";
+import type { StreamState } from "./cloud-feed";
+import { liveCloud, type CloudPhase, type LiveApi, type LiveTimings } from "./cloud-live";
+import type { MirrorState } from "./cloud-mirror";
+import { validBranch } from "./cloud-work";
+
+export type { CloudOverview, CloudPhase, Did, WatchInfo } from "./cloud-live";
+export type { StreamState } from "./cloud-feed";
+export type { WorkChanges, WorkFile } from "./cloud-work";
 
 // ---- what the shell sees --------------------------------------------------------------
 
@@ -65,6 +73,26 @@ export interface CloudSession {
   note?: string;
   /** The local chat it continues in, once teleported. */
   chat?: string;
+  /** What it is doing, when the CLI or its stream has said. */
+  phase?: CloudPhase;
+  /** When it last did something. */
+  updatedAt?: number;
+  /** "owner/name" of the repository it works on. */
+  repo?: string;
+  /** What it produced: the branch it pushed and the pull request it opened. */
+  work?: { branch?: string; pr?: string };
+  /** It finished, or asked something, and nobody has looked since. */
+  unread?: boolean;
+  /** Only in the CLI's list: not one of this project's own (another repository, or taken off the list). */
+  listed?: boolean;
+  /** How its live connection stands, while its tab is open. */
+  stream?: StreamState;
+  streamDetail?: string;
+  /** The question it is waiting on, when it asked one in words. */
+  question?: { text: string; options: string[] };
+  /** Kept for the host only: where its conversation was left, and the branches that were on the remote before it started. */
+  mirror?: Partial<MirrorState>;
+  heads?: string[];
 }
 
 export type CloudErrorCode =
@@ -85,6 +113,7 @@ export type CloudErrorCode =
   | "archived"
   | "missing"
   | "dirty"
+  | "offline"
   | "failed";
 
 export interface CloudProblem {
@@ -105,7 +134,7 @@ export type StartResult = { id: string; url: string; session: CloudSession } | {
 export type TeleportResult = { chat: string; existing?: boolean; branch?: string } | { error: CloudProblem };
 export type SendResult = { ok: true; url: string } | { error: CloudProblem };
 
-export interface CloudApi {
+export interface CloudApi extends LiveApi {
   /** Whether a cloud session can start from the open project, and what it would miss. `fresh` skips the short cache. */
   status(fresh?: boolean): Promise<CloudStatus>;
   list(): Promise<CloudSession[]>;
@@ -133,6 +162,13 @@ export interface CloudOptions {
   quiet?: number;
   /** How long the CLI gets to leave on its own once the session exists. */
   linger?: number;
+  /** How often the list is asked for, how long a watch lasts, and how fast a dropped stream is retried. */
+  live?: Partial<LiveTimings>;
+  /**
+   * Starting a session asks the remote which `claude/` branches exist, to tell the session's own apart later.
+   * False keeps git off the network (tests whose remote is only an address).
+   */
+  noteBranches?: boolean;
 }
 
 // ---- limits and patterns -----------------------------------------------------------------
@@ -142,6 +178,7 @@ const MAX_PROMPT = 20_000;
 const MAX_PROMPT_WINDOWS = 8_000;
 const MAX_MESSAGE = 50_000;
 const MAX_SESSIONS = 100;
+const PULL_REQUEST = /^https:\/\/github\.[a-z0-9.-]+\/[\w.-]+\/[\w.-]+\/pull\/\d+$/i;
 const MAX_RUNNING = 4;
 /** How long an id at the very end of the output must stay unchanged before it is taken as complete. */
 const STABLE = 1500;
@@ -686,12 +723,41 @@ const isGitHub = (host: string | undefined): boolean => !!host && /(^|\.)github\
 
 interface CloudFile {
   sessions: CloudSession[];
+  /** Sessions taken off this project's list by hand, so the account's list does not put them back. */
+  hidden?: string[];
 }
 
 function validSession(s: unknown): s is CloudSession {
   if (!s || typeof s !== "object") return false;
   const v = s as Partial<CloudSession>;
   return typeof v.id === "string" && ID_ONLY.test(v.id) && v.url === sessionUrl(/^https:\/\/([^/]+)\//.exec(String(v.url))?.[1], v.id) && typeof v.title === "string" && typeof v.createdAt === "number";
+}
+
+/**
+ * A session as read back from its file: whatever is not the shape it should be is dropped, so a damaged or
+ * hand-edited file cannot put a strange branch name in front of git or a strange link in the window.
+ */
+function tidy(s: CloudSession): CloudSession {
+  const text = (v: unknown, max: number): string | undefined => (typeof v === "string" && v.length <= max ? v : undefined);
+  const work = s.work && typeof s.work === "object" ? { branch: validBranch(s.work.branch) ? s.work.branch : undefined, pr: typeof s.work.pr === "string" && PULL_REQUEST.test(s.work.pr) ? s.work.pr : undefined } : undefined;
+  return {
+    id: s.id,
+    url: s.url,
+    title: s.title.slice(0, 200),
+    prompt: text(s.prompt, 4000),
+    createdAt: s.createdAt,
+    branch: typeof s.branch === "string" && s.branch.length <= 250 && !s.branch.startsWith("-") ? s.branch : undefined,
+    state: (["cloud", "local", "archived", "missing"] as CloudState[]).includes(s.state) ? s.state : "cloud",
+    note: text(s.note, 2000),
+    chat: text(s.chat, 200),
+    phase: (["working", "waiting", "done", "failed", "stopped"] as CloudPhase[]).includes(s.phase as CloudPhase) ? s.phase : undefined,
+    updatedAt: typeof s.updatedAt === "number" && Number.isFinite(s.updatedAt) ? s.updatedAt : undefined,
+    repo: typeof s.repo === "string" && /^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(s.repo) ? s.repo : undefined,
+    work: work && (work.branch || work.pr) ? work : undefined,
+    unread: s.unread === true ? true : undefined,
+    mirror: s.mirror && typeof s.mirror === "object" ? s.mirror : undefined,
+    heads: Array.isArray(s.heads) ? s.heads.filter(validBranch).slice(0, 200) : undefined,
+  };
 }
 
 function titleFrom(text: string): string {
@@ -726,7 +792,8 @@ export function cloudService(app: App, options: CloudOptions = {}): Service {
     if (!file) {
       file = new JsonFile<CloudFile>(path.join(app.opts.dataDir, "cloud", `${key}.json`), { sessions: [] }, 200);
       const v = file.value;
-      v.sessions = (Array.isArray(v.sessions) ? v.sessions : []).filter(validSession).map((s) => ({ ...s, state: (["cloud", "local", "archived", "missing"] as CloudState[]).includes(s.state) ? s.state : "cloud" }));
+      v.sessions = (Array.isArray(v.sessions) ? v.sessions : []).filter(validSession).map(tidy);
+      v.hidden = (Array.isArray(v.hidden) ? v.hidden : []).filter((h) => typeof h === "string" && ID_ONLY.test(h)).slice(-300);
       files.set(key, file);
     }
     return file;
@@ -887,11 +954,18 @@ export function cloudService(app: App, options: CloudOptions = {}): Service {
     return { ready: !checks.some((c) => c.level === "block"), checks, version: info.version || undefined, branch: state.branch, repo: isGitHub(state.remoteHost) ? state.remoteRepo : undefined };
   }
 
+  const pendingOf = (root: string): CloudSession[] => [...(starting.get(root)?.values() ?? [])].map((p) => p.session);
+
   function list(): CloudSession[] {
     const root = app.root();
-    const pending = [...(starting.get(root)?.values() ?? [])].map((p) => p.session);
-    return [...pending, ...store(root).value.sessions].sort((a, b) => b.createdAt - a.createdAt);
+    return [...pendingOf(root), ...store(root).value.sessions.map((s) => live.visible(s, root))].sort((a, b) => b.createdAt - a.createdAt);
   }
+
+  /** The session can be on this project's list again (it was started, added or opened by hand). */
+  const unhide = (root: string, sessionId: string): void => {
+    const v = store(root).value;
+    v.hidden = (v.hidden ?? []).filter((h) => h !== sessionId);
+  };
 
   const record = (root: string, session: CloudSession): CloudSession => {
     const v = store(root).value;
@@ -914,8 +988,11 @@ export function cloudService(app: App, options: CloudOptions = {}): Service {
       // A remote the cloud cannot clone from: the CLI's own switch for sending the local repository instead.
       const env = cliEnv(state.hasRemote && state.remoteHost && !isGitHub(state.remoteHost) ? { CCR_FORCE_BUNDLE: "1" } : {});
       const made = await launch({ command: file, args, cwd: root, env, timeout: t.start, quiet: t.quiet, linger: t.linger, trust: req.trust === true, version: info.version, running });
-      const session = record(root, { id: made.id, url: made.url, title: made.title ?? titleFrom(prompt), prompt: prompt.slice(0, 4000), createdAt: Date.now(), branch: state.branch, state: "cloud", note: made.note });
-      return { id: session.id, url: session.url, session };
+      // It was handed a task a moment ago, so it is working: when it stops, that is news.
+      const session = record(root, { id: made.id, url: made.url, title: made.title ?? titleFrom(prompt), prompt: prompt.slice(0, 4000), createdAt: Date.now(), updatedAt: Date.now(), phase: "working", branch: state.branch, repo: isGitHub(state.remoteHost) ? state.remoteRepo : undefined, state: "cloud", note: made.note });
+      unhide(root, session.id);
+      live.adopt(root, session);
+      return { id: session.id, url: session.url, session: live.visible(session, root) };
     } catch (err) {
       const problem = problemOf(err);
       // The sign-in may have changed under the cached answer.
@@ -964,9 +1041,11 @@ export function cloudService(app: App, options: CloudOptions = {}): Service {
     const sessionId = link?.[2] ?? (ID_ONLY.test(text) ? text : /^(?:[a-z0-9.-]+\/code\/)((?:session|cse)_[A-Za-z0-9_-]{4,120})/i.exec(text)?.[1]);
     if (!sessionId) throw new Error("Paste the session's link (https://claude.ai/code/session_…) or its id");
     const existing = store(root).value.sessions.find((s) => s.id === sessionId);
-    if (existing) return existing;
+    if (existing) return live.visible(existing, root);
     const name = typeof title === "string" ? title.replace(/\s+/g, " ").trim().slice(0, 80) : "";
     const session = record(root, { id: sessionId, url: sessionUrl(link?.[1], sessionId), title: name || `Cloud session ${sessionId.replace(/^(?:session|cse)_/, "").slice(0, 8)}`, createdAt: Date.now(), state: "cloud" });
+    unhide(root, sessionId);
+    live.adopt(root, session);
     changed(root);
     return session;
   }
@@ -1104,11 +1183,44 @@ export function cloudService(app: App, options: CloudOptions = {}): Service {
     const v = store(root).value;
     const before = v.sessions.length;
     v.sessions = v.sessions.filter((s) => s.id !== sessionId);
+    if (typeof sessionId === "string" && ID_ONLY.test(sessionId)) {
+      v.hidden = [...(v.hidden ?? []).filter((h) => h !== sessionId), sessionId].slice(-300);
+      live.forget(root, sessionId);
+    }
     if (v.sessions.length !== before) changed(root);
+    else files.get(projectKey(root))?.save();
   }
+
+  // ---- the living half: what sessions are doing, their chats, their branches ------------------
+
+  let repoCache: { root: string; at: number; value: Promise<string | undefined> } | undefined;
+  const live = liveCloud({
+    app,
+    timings: { pollActive: 5000, pollIdle: 20_000, pollBackground: 45_000, pollMax: 120_000, lease: 45_000, settle: 250, retry: 1000, maxRetry: 30_000, probe: t.probe, ...options.live },
+    feed: { command, env: () => cliEnv(), cwd: () => app.root(), log: (line) => app.log(line), running },
+    sessions: (root) => store(root).value.sessions,
+    setSessions: (root, sessions) => {
+      store(root).value.sessions = sessions;
+    },
+    hidden: (root) => store(root).value.hidden ?? [],
+    unhide,
+    save: (root) => files.get(projectKey(root))?.save(),
+    changed,
+    pending: pendingOf,
+    repo: (root) => {
+      // Asked on every look at the list; the answer only changes when a remote is added or renamed.
+      if (!repoCache || repoCache.root !== root || Date.now() - repoCache.at > 30_000) repoCache = { root, at: Date.now(), value: gitState(root).then((g) => (isGitHub(g.remoteHost) ? g.remoteRepo : undefined)) };
+      return repoCache.value;
+    },
+    sendOnce: (sessionId, message) => send(sessionId, message),
+    noteBranches: options.noteBranches !== false,
+    sessionUrl: (sessionId) => sessionUrl(undefined, sessionId),
+  });
+  app.remote = live.remote;
 
   app.hooks.on("dispose", () => {
     disposed = true;
+    live.dispose();
     for (const child of [...running]) child.kill();
     for (const file of files.values()) file.flush();
   });
@@ -1122,6 +1234,7 @@ export function cloudService(app: App, options: CloudOptions = {}): Service {
     open: async (sessionId) => open(sessionId),
     teleport: (sessionId) => teleport(sessionId),
     forget: async (sessionId) => forget(sessionId),
+    ...live.api,
   };
   return api as unknown as Service;
 }

@@ -68,7 +68,8 @@ function makeRepo(remote: Remote = "github"): string {
   return dir;
 }
 
-const QUICK: CloudOptions = { startTimeout: 8000, sendTimeout: 5000, teleportTimeout: 8000, probeTimeout: 8000, quiet: 40, linger: 150 };
+// The test repositories' remote is an address nobody answers at: git must not go looking there.
+const QUICK: CloudOptions = { startTimeout: 8000, sendTimeout: 5000, teleportTimeout: 8000, probeTimeout: 8000, quiet: 40, linger: 150, noteBranches: false };
 
 function rig(opts: { root?: string; dataDir?: string; claude?: string; options?: CloudOptions; platform?: boolean } = {}): Rig {
   const dataDir = opts.dataDir ?? tmp("codecork-cloud-data-");
@@ -323,7 +324,8 @@ describe.skipIf(WINDOWS)("start", () => {
     expect(await r.api.list()).toEqual([session]);
     expect(r.pushes.filter((p) => p.service === "cloud" && p.name === "changed").length).toBeGreaterThanOrEqual(2);
     const saved = JSON.parse(fs.readFileSync(path.join(r.dataDir, "cloud", `${projectKey(r.root)}.json`), "utf8")) as { sessions: CloudSession[] };
-    expect(saved.sessions).toEqual([session]);
+    // On disk it also says the session was set to work; the window is only told that once something can tell when it stops.
+    expect(saved.sessions).toEqual([{ ...session, phase: "working" }]);
   });
 
   it("shows the session as starting while the CLI works", async () => {
