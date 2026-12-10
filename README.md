@@ -112,6 +112,17 @@ Written from each project's documentation and not tried in a real page: Qwik, Vu
 
 When nothing is known, the agent gets the element's tag, id, classes, text, a few attributes, its markup as rendered and its place in the page, with a short list of files that may hold it.
 
+## A chat is a whole Claude Code session
+
+A chat loads what Claude Code itself would load in that folder: your settings and the project's, `CLAUDE.md` memory, skills, plugins, custom commands, custom agents and your MCP servers. Nothing is set up twice; what works in a terminal works here.
+
+- **Slash commands.** Type `/` at the start of a message for the list: your commands and skills with their descriptions, narrowed as you type, picked with Enter or Tab. They are sent to Claude Code as typed. `/model`, `/memory`, `/mcp`, `/config`, `/rename` and `/export` open the CodeCork equivalent; commands that only make sense in a terminal are left out.
+- **`/clear` and `/compact`.** `/clear` starts a fresh session in the same chat: the messages stay on screen, a line marks where the context was emptied, and the context ring goes back to zero. `/compact` summarises the conversation to free up context and shows how much it saved; the line also appears when Claude Code summarises by itself.
+- **Helpers.** When the agent hands part of the work to a subagent, it shows as a card with its name, what it was asked, its own steps and how it ended. Several run side by side. A helper's permission questions come to you, and say who is asking.
+- **Memory.** *Open memory* (command palette, `/memory`, or Settings) shows the notes Claude reads at the start of every chat: the project's `CLAUDE.md`, your own `CLAUDE.local.md`, and `~/.claude/CLAUDE.md` for every project. If Claude Code keeps notes of its own for the project, they are listed too. Edits save as you type. A message that starts with `#` offers to add that line to the project's memory instead of sending it.
+- **Skills and tools.** *Show skills, plugins and MCP servers* lists what a chat in this project can use and where each comes from, with every MCP server's state: connected, could not connect, or needs sign-in. It is a read-only view; servers and plugins are set up with Claude Code itself.
+- **Permissions still apply.** Reading, searching, loading a skill and starting a helper need no yes. Everything else that is not allowed by the chat's mode, including tools from your MCP servers and plugins, is asked about in the chat. Rules you wrote in Claude Code's own settings are honoured.
+
 ## Windows, tabs and keys
 
 Everything is a tab: chats, the preview, files, diffs, terminals. Drag a tab onto another tab strip to move it, or onto any edge of a pane to split there. Drag the line between two panes to resize. Double-click a tab strip to fill the window, middle-click a tab to close it.
@@ -203,6 +214,7 @@ npm run build && npm run web -- --open /path/to/project
 - **The page in the preview is treated as untrusted.** It can ask for changes (that is the point), but such a request cannot read or change `.env*`, `.npmrc`, `CLAUDE.md`, `AGENTS.md`, `.mcp.json`, or anything under `.claude/`, `.git/` or `.ssh/`. It can only trigger window and layout shortcuts, never "allow" on a permission question. It never receives the app's own sign-in cookie, cannot navigate the app's window, and the preview address must be on this machine.
 - **A project's command is shown before it first runs.** What a folder's files say to run (a package script, a `Makefile` target, a `Procfile` line) is only proposed: the preview shows the exact command and waits for Run, and asks again if that command later changes. A command is started as a program with its arguments; only a line that itself uses shell syntax (a pipe, `&&`) goes to a shell, exactly as you approved it. The built-in file server never serves anything outside the project folder or any dot file.
 - **The app's page cannot be framed** by another site, and both the app and the preview answer only to this machine's own names.
+- **Memory files are reached by name, not by path.** The memory view can read and write the three `CLAUDE.md` files and, where Claude Code keeps notes of its own for the project, those notes, and nothing else; a project memory file that is a link to somewhere outside the project is left alone. Before the agent changes its own settings or instructions (`.claude/`, `CLAUDE.md`, `.mcp.json`), or a file outside the project, it asks, in every mode but full access.
 
 That is not a sandbox: an agent you give full permission to, and the dev script of a project you chose to open, run as you.
 
@@ -231,6 +243,8 @@ npm run test:app
 - **Most stacks were matched against small sample folders, not run.** Run for real, on Linux: npm, pnpm, yarn and bun scripts, Go, Cargo, plain PHP, a `Procfile`, a `Makefile`, a plain folder, and the dev servers of Vite (React, Vue, Svelte, Preact, Solid), Astro and Angular. Everything else on the list was only recognised from its marker files. Watching which port a command opens was tried on Linux only; the macOS and Windows ways of doing it, and starting `.cmd` tools on Windows, have unit tests but were never run on those systems.
 - **The first look is about the command line.** If an approved `npm run dev` later runs something else because the script behind it changed, CodeCork does not ask again.
 - **Text you have typed in the editor but not yet saved** (about half a second with autosave on) is not visible to the agent.
+- **Skills, plugins and MCP servers are shown, not managed.** Adding, removing or signing in to one is done with Claude Code itself. Before a chat's first message the list of skills and plugins is partial; Claude Code only gives the full one with a first turn.
+- **A helper that keeps working in the background** after its turn ended shows its state and what it handed back, but not each step it takes in between.
 
 ## Releases
 

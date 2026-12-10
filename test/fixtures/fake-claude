@@ -47,11 +47,91 @@ let total = 0;
 let costPerTurn = 0.01;
 let contextWindow = 200000;
 let withUsage = true;
-const assistant = (content) => out({ type: "assistant", session_id: session, message: { role: "assistant", model, content, ...(withUsage ? { usage } : {}) } });
-const say = (text) => assistant([{ type: "text", text }]);
+// `parent` is the id of the Agent call a message belongs to: what a subagent says and does carries it.
+const assistant = (content, parent) => out({ type: "assistant", session_id: session, ...(parent ? { parent_tool_use_id: parent } : {}), message: { role: "assistant", model, content, ...(withUsage ? { usage } : {}) } });
+const say = (text, parent) => assistant([{ type: "text", text }], parent);
 const delta = (text) => out({ type: "stream_event", session_id: session, event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } } });
-const use = (id, name, input) => assistant([{ type: "tool_use", id, name, input }]);
-const toolResult = (id, content, is_error) => out({ type: "user", session_id: session, message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content, ...(is_error ? { is_error: true } : {}) }] } });
+const use = (id, name, input, parent) => assistant([{ type: "tool_use", id, name, input }], parent);
+const toolResult = (id, content, is_error, parent, tool_use_result) =>
+  out({
+    type: "user",
+    session_id: session,
+    ...(parent ? { parent_tool_use_id: parent } : {}),
+    message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content, ...(is_error ? { is_error: true } : {}) }] },
+    ...(tool_use_result === undefined ? {} : { tool_use_result }),
+  });
+const system = (subtype, fields) => out({ type: "system", subtype, session_id: session, ...fields });
+
+// ---- what a session offers: said in system/init and in the answers to `initialize` and `mcp_status` ----------
+// A chat (every setting source, slash commands on) has skills, commands, subagents, a plugin and MCP servers;
+// a process started without them (the preview's tasks) has none.
+const full = !has("--disable-slash-commands") && (flag("--setting-sources") ?? "").split(",").includes("user");
+const COMMANDS = !full
+  ? []
+  : [
+      { name: "compact", description: "Clear conversation history but keep a summary in context", argumentHint: "<optional custom summarization instructions>", builtin: true },
+      { name: "clear", description: "Clear conversation history and free up context", aliases: ["reset", "new"], builtin: true },
+      { name: "context", description: "Show what is using the context window", builtin: true },
+      { name: "model", description: "Set the AI model", argumentHint: "[model]", builtin: true },
+      { name: "doctor", description: "Check the health of the installation", builtin: true },
+      { name: "review", description: "Review a pull request", builtin: true },
+      { name: "greet", description: "Greets someone by name (project)", descriptionEnding: " (project)", argumentHint: "<name>" },
+      { name: "shout", description: "Answers in capital letters (project)", descriptionEnding: " (project)" },
+      { name: "tools:deploy", description: "Ships the app to the test server" },
+    ];
+const SKILLS = full ? ["shout", "tools:deploy"] : [];
+const AGENTS = !full
+  ? []
+  : [
+      { name: "general-purpose", description: "General-purpose agent for multi-step work" },
+      { name: "Explore", description: "Fast read-only search of the codebase", model: "haiku" },
+      { name: "counter", description: "Counts files", model: "haiku" },
+    ];
+const PLUGINS = full ? [{ name: "tools", path: "/plugins/tools", source: "tools@local", version: "1.2.0" }] : [];
+const SERVERS = !full
+  ? []
+  : [
+      { name: "codecork", status: "connected", scope: "dynamic", tools: [] },
+      { name: "notes", status: "connected", scope: "user", config: { type: "stdio", command: "notes-mcp", args: ["--stdio"] }, tools: [{ name: "search" }, { name: "add" }] },
+      { name: "plugin:tools:tracker", status: "needs-auth", config: { type: "http", url: "https://tracker.example/mcp" } },
+      { name: "broken", status: "failed", scope: "project", error: "Connection refused", config: { type: "http", url: "http://127.0.0.1:9/mcp" } },
+    ];
+const offers = () => ({
+  slash_commands: COMMANDS.map((c) => c.name),
+  skills: SKILLS,
+  agents: AGENTS.map((a) => a.name),
+  plugins: PLUGINS,
+  mcp_servers: SERVERS.map((s) => ({ name: s.name, status: s.status })),
+  terminal_slash_commands: full ? ["doctor"] : [],
+  claude_code_version: "0.0.0-fake",
+});
+/** A question to the CLI itself, as the real one answers it. FAKE_CLAUDE_MUTE=1 is a CLI too old to know the question. */
+function control(msg) {
+  note({ event: "control", request: msg.request });
+  if (process.env.FAKE_CLAUDE_MUTE) return;
+  const subtype = msg.request?.subtype;
+  const answer = (response) => out({ type: "control_response", response: { subtype: "success", request_id: msg.request_id, response } });
+  if (subtype === "initialize") answer({ commands: COMMANDS, agents: AGENTS, models: [], claude_code_version: "0.0.0-fake", pid: process.pid });
+  else if (subtype === "mcp_status") answer({ mcpServers: SERVERS });
+  else out({ type: "control_response", response: { subtype: "error", request_id: msg.request_id, error: `Unsupported control request subtype: ${subtype}` } });
+}
+const allowed = (flag("--allowedTools") ?? "").split(",");
+const disallowed = (flag("--disallowedTools") ?? "").split(",");
+/** Whether a built-in tool may run: refused outright, allowed ahead of time, or put to the permission prompt tool. */
+async function permit(name, input, id) {
+  if (disallowed.includes(name)) return { behavior: "deny", message: `${name} is not available` };
+  if (allowed.includes(name) || !permissionTool) return { behavior: "allow", updatedInput: input };
+  return approve(name, input, id);
+}
+/** What `/compact` and a full context window make the CLI send. */
+async function compact(trigger, pre = 40000, post = 9000, fails = false) {
+  system("status", { status: "compacting" });
+  await sleep(20);
+  if (fails) return system("status", { status: null, compact_result: "failed", compact_error: "Not enough messages to compact." });
+  system("status", { status: null, compact_result: "success" });
+  system("compact_boundary", { compact_metadata: { trigger, pre_tokens: pre, post_tokens: post, duration_ms: 20 } });
+  out({ type: "user", session_id: session, isSynthetic: true, message: { role: "user", content: "This session is being continued from a previous conversation. Summary: …" } });
+}
 const done = (result, is_error = false) => {
   total += costPerTurn;
   out({
@@ -94,9 +174,11 @@ const H1 = `className="text-4xl font-bold"`;
 let turn = 0;
 let first = "none";
 let toolSeq = 0;
+/** Background helpers of an earlier turn that have yet to say they finished. */
+const late = [];
 
 /** Runs the steps of a FAKE:script. Returns false when the turn must not end (hang). */
-async function runSteps(steps, input, log) {
+async function runSteps(steps, input, log, parent) {
   const fill = (s) =>
     String(s)
       .replace(/\{turn\}/g, String(turn))
@@ -108,36 +190,116 @@ async function runSteps(steps, input, log) {
       .replace(/\{args\}/g, JSON.stringify(args))
       .replace(/\{input\}/g, input)
       .replace(/\{log\}/g, log.join("\n"));
+  const path = require("node:path");
   for (const step of steps) {
-    if (step.say !== undefined) say(fill(step.say));
+    if (step.say !== undefined) say(fill(step.say), parent);
+    else if (step.edit !== undefined || step.write !== undefined) {
+      // The CLI's own Edit and Write: announced, permitted (or not), done on disk, and reported with what the file was before.
+      const name = step.edit !== undefined ? "Edit" : "Write";
+      const spec = step.edit ?? step.write;
+      const file = path.resolve(process.cwd(), spec.path);
+      const toolInput = name === "Edit" ? { file_path: file, old_string: spec.old, new_string: spec.new } : { file_path: file, content: spec.text };
+      const id = step.id ?? `tu${++toolSeq}`;
+      use(id, name, toolInput, parent);
+      await sleep(5);
+      const verdict = await permit(name, toolInput, id);
+      log.push(`${name}:${verdict.behavior}${verdict.message ? `:${verdict.message}` : ""}`);
+      if (verdict.behavior !== "allow") {
+        toolResult(id, verdict.message ?? "denied", true, parent);
+        continue;
+      }
+      const before = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null;
+      if (name === "Edit" && (before === null || !before.includes(spec.old))) {
+        toolResult(id, "String to replace not found in file.", true, parent);
+        continue;
+      }
+      const after = name === "Edit" ? before.replace(spec.old, () => spec.new) : spec.text;
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, after);
+      // One hunk over the lines that differ, the way the CLI's structuredPatch has them.
+      const a = (before ?? "").split("\n");
+      const b = after.split("\n");
+      let head = 0;
+      while (head < a.length && head < b.length && a[head] === b[head]) head++;
+      let tail = 0;
+      while (tail < a.length - head && tail < b.length - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++;
+      const gone = a.slice(head, a.length - tail);
+      const came = b.slice(head, b.length - tail);
+      const structuredPatch = before === null ? [] : [{ oldStart: head + 1, oldLines: gone.length, newStart: head + 1, newLines: came.length, lines: [...gone.map((l) => `-${l}`), ...came.map((l) => `+${l}`)] }];
+      const result =
+        name === "Edit"
+          ? { filePath: file, oldString: spec.old, newString: spec.new, originalFile: before, structuredPatch, userModified: false, replaceAll: false }
+          : { type: before === null ? "create" : "update", filePath: file, content: after, structuredPatch, originalFile: before, userModified: false };
+      // A formatter hook rewrites the file after the tool has reported, as a PostToolUse hook does.
+      if (step.then !== undefined) fs.writeFileSync(file, step.then);
+      toolResult(id, before === null ? `File created successfully at: ${file}` : `The file ${file} has been updated successfully.`, false, parent, result);
+    } else if (step.agent !== undefined) {
+      // A subagent: the Agent call, the CLI's notices about it, everything it says and does tagged with the call's id, then its report.
+      const spec = step.agent;
+      const id = step.id ?? `tu${++toolSeq}`;
+      const kind = spec.type ?? "general-purpose";
+      const task = { task_id: `task-${id}`, tool_use_id: id, subagent_type: kind };
+      use(id, spec.tool ?? "Agent", { subagent_type: kind, description: spec.description ?? "Do part of the work", prompt: spec.prompt ?? "Do it.", ...(spec.background ? { run_in_background: true } : {}) }, parent);
+      system("task_started", { ...task, description: spec.description ?? "Do part of the work", task_type: "local_agent" });
+      const started = Date.now();
+      const inner = [];
+      if (spec.background) toolResult(id, [{ type: "text", text: "Async agent launched." }], false, parent, { status: "async_launched", agentId: task.task_id });
+      // `late`: it is still at work when the turn ends, and the news that it finished comes with the next turn.
+      if (spec.background && spec.late) {
+        late.push(() => system("task_notification", { ...task, status: spec.fails ? "failed" : "completed", summary: spec.report ?? "Done.", usage: { total_tokens: 1000, tool_uses: 1, duration_ms: Date.now() - started } }));
+        continue;
+      }
+      let uses = 0;
+      for (const s of spec.steps ?? []) {
+        await runSteps([s], input, inner, id);
+        if (s.say === undefined && s.sleep === undefined) system("task_progress", { ...task, description: spec.progress ?? `Step ${uses + 1}`, last_tool_name: "Read", usage: { total_tokens: 1000 * (uses + 1), tool_uses: ++uses, duration_ms: Date.now() - started } });
+      }
+      log.push(...inner.map((l) => `${kind}> ${l}`));
+      const usageNow = { total_tokens: 1000 * Math.max(1, uses), tool_uses: uses, duration_ms: Date.now() - started };
+      const status = spec.fails ? "failed" : "completed";
+      system("task_notification", { ...task, status, summary: spec.report ?? "Done.", usage: usageNow });
+      if (!spec.background) {
+        if (spec.fails) toolResult(id, spec.report ?? "The agent failed.", true, parent);
+        else toolResult(id, [{ type: "text", text: spec.report ?? "Done." }], false, parent, { status: "completed", agentId: task.task_id, agentType: kind, content: [{ type: "text", text: spec.report ?? "Done." }], totalDurationMs: usageNow.duration_ms, totalTokens: usageNow.total_tokens, totalToolUseCount: uses });
+      }
+    } else if (step.skill !== undefined) {
+      // The Skill tool: the result only says it was launched; the skill's text follows as a message the CLI writes itself.
+      const id = step.id ?? `tu${++toolSeq}`;
+      use(id, "Skill", { skill: step.skill, ...(step.args ? { args: step.args } : {}) }, parent);
+      if (!SKILLS.includes(step.skill)) toolResult(id, `Unknown skill: ${step.skill}`, true, parent);
+      else {
+        toolResult(id, `Launching skill: ${step.skill}`, false, parent, { success: true, commandName: step.skill });
+        out({ type: "user", session_id: session, isSynthetic: true, message: { role: "user", content: [{ type: "text", text: `Base directory for this skill: /skills/${step.skill}\n\nDo what the skill says.` }] } });
+      }
+    } else if (step.compact !== undefined) await compact(step.compact.trigger ?? "auto", step.compact.pre, step.compact.post, step.compact.fails);
     else if (step.delta !== undefined) delta(fill(step.delta));
     else if (step.stream !== undefined) {
       // What the real CLI sends with --include-partial-messages: deltas, then the whole block.
       const text = fill(step.stream);
       for (const part of text.match(/\S+\s*/g) ?? []) delta(part);
       say(text);
-    } else if (step.use !== undefined) use(step.use.id ?? `tu${++toolSeq}`, step.use.name, step.use.input ?? {});
-    else if (step.result !== undefined) toolResult(step.result.id, step.result.content, step.result.is_error);
+    } else if (step.use !== undefined) use(step.use.id ?? `tu${++toolSeq}`, step.use.name, step.use.input ?? {}, parent);
+    else if (step.result !== undefined) toolResult(step.result.id, step.result.content, step.result.is_error, parent);
     else if (step.bash !== undefined || step.fetch !== undefined || step.search !== undefined || step.ask !== undefined) {
       // A built-in tool the CLI has to ask about: announce it, ask, then report what it "printed".
       const name = step.bash !== undefined ? "Bash" : step.fetch !== undefined ? "WebFetch" : step.search !== undefined ? "WebSearch" : step.ask.tool_name;
       const toolInput = step.bash !== undefined ? { command: step.bash } : step.fetch !== undefined ? { url: step.fetch } : step.search !== undefined ? { query: step.search } : (step.ask.input ?? {});
       const id = step.id ?? `tu${++toolSeq}`;
-      if (!step.silent) use(id, name, toolInput);
+      if (!step.silent) use(id, name, toolInput, parent);
       await sleep(5);
       const verdict = await approve(name, toolInput, step.noId ? undefined : id);
       log.push(`${name}:${verdict.behavior}${verdict.message ? `:${verdict.message}` : ""}`);
       if (step.verdict) log.push(JSON.stringify(verdict));
       if (!step.silent) {
-        if (verdict.behavior === "allow") toolResult(id, step.output ?? `ran ${Object.values(verdict.updatedInput ?? {})[0]}`, step.fails);
-        else toolResult(id, verdict.message ?? "denied", true);
+        if (verdict.behavior === "allow") toolResult(id, step.output ?? `ran ${Object.values(verdict.updatedInput ?? {})[0]}`, step.fails, parent);
+        else toolResult(id, verdict.message ?? "denied", true, parent);
       }
     } else if (step.tool !== undefined) {
       const r = await call(step.tool, step.args ?? {});
       log.push(`${r.isError ? "ERR " : ""}${r.text}`);
     } else if (step.plan !== undefined) log.push((await call("update_plan", { items: step.plan })).text);
-    else if (step.together !== undefined) await Promise.all(step.together.map((s) => runSteps([s], input, log)));
-    else if (step.background !== undefined) void runSteps([step.background], input, log).catch(() => undefined);
+    else if (step.together !== undefined) await Promise.all(step.together.map((s) => runSteps([s], input, log, parent)));
+    else if (step.background !== undefined) void runSteps([step.background], input, log, parent).catch(() => undefined);
     else if (step.sleep !== undefined) await sleep(step.sleep);
     else if (step.raw !== undefined) process.stdout.write(step.raw + "\n");
     else if (step.msg !== undefined) out(step.msg);
@@ -159,14 +321,37 @@ async function runSteps(steps, input, log) {
   return true;
 }
 
+function init() {
+  return { type: "system", subtype: "init", session_id: session, model, cwd: process.cwd(), tools: (flag("--tools") ?? "").split(",").filter(Boolean), args, partial: has("--include-partial-messages"), ...offers() };
+}
+
 async function onUser(text, images) {
   turn++;
   note({ event: "user", turn, text, images });
+  // The real CLI says what the session offers at the start of every turn.
+  out(init());
+  for (const report of late.splice(0)) report();
   // A session that is gone is noticed when the first message comes in.
   if (resume && /^late-/.test(resume)) {
     process.stderr.write(`No conversation found with session ID: ${resume}\n`);
     await sleep(10);
     process.exit(1);
+  }
+  // A slash command is one only when the message starts with it; the CLI runs it itself and the model may never see it.
+  const slashed = full && !text.includes("FAKE:") ? /^\/([\w:-]+)(?:\s+([\s\S]*))?$/.exec(text.trim()) : null;
+  const command = slashed && COMMANDS.find((c) => c.name === slashed[1] || c.aliases?.includes(slashed[1]));
+  if (command) {
+    const arg = (slashed[2] ?? "").trim();
+    if (command.name === "compact") {
+      await compact("manual", 40000, 9000, arg === "fail");
+      // No reply follows a summary: the result is empty.
+      return done(arg === "fail" ? "Error: Not enough messages to compact." : "", arg === "fail");
+    }
+    if (command.name === "greet") say(`GREETING-FOR ${arg}`);
+    else if (command.name === "shout") say(`${arg.toUpperCase()} SHOUT-SKILL-USED`);
+    else if (command.name === "context") say("Context: 12k of 200k tokens used.");
+    else say(`Ran /${command.name}${arg ? ` with ${arg}` : ""}.`);
+    return done("ok");
   }
   // The newest marker wins: a transcript of earlier turns may quote older ones.
   const at = text.lastIndexOf("FAKE:script");
@@ -255,12 +440,14 @@ if (resume && /^(bad|gone)-/.test(resume)) {
   process.exit(1);
 }
 
-out({ type: "system", subtype: "init", session_id: session, model, cwd: process.cwd(), tools: (flag("--tools") ?? "").split(",").filter(Boolean), args, partial: has("--include-partial-messages") });
+out(init());
 const rl = readline.createInterface({ input: process.stdin });
 let chain = Promise.resolve();
 rl.on("line", (line) => {
   if (!line.trim()) return;
   const msg = JSON.parse(line);
+  // A question to the CLI itself is answered at once, whatever turn is in flight.
+  if (msg.type === "control_request") return control(msg);
   const text = msg.message.content.map((b) => b.text ?? "").join("\n");
   const images = msg.message.content.filter((b) => b.type === "image").length;
   chain = chain.then(() => onUser(text, images)).catch((err) => done(String(err), true));

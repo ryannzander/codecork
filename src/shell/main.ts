@@ -19,6 +19,7 @@ import { previewPane } from "./panes/preview";
 import { createRail, railOpen, setRail } from "./rail";
 import { app, call, chatEvent, connect, connection, on } from "./rpc";
 import { registerScheduled } from "./scheduled";
+import { registerSession } from "./session";
 import { openSettings } from "./settings";
 import { changed, getChat, state } from "./store";
 import { createTitlebar } from "./titlebar";
@@ -132,6 +133,7 @@ registerChangesView();
 registerPullRequests();
 registerCloud();
 registerWorktrees();
+registerSession();
 
 // ---- the page ---------------------------------------------------------------------
 

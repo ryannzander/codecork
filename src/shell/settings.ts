@@ -1,6 +1,6 @@
 /** Settings, in one sheet. Every control saves as it changes; there is no Save button to forget. */
 import { EFFORT_LABEL, EFFORTS, modelInfo, PERMISSION_LABEL, PERMISSIONS } from "../core/models";
-import { all as allCommands, pretty } from "./commands";
+import { all as allCommands, pretty, run as runCommand } from "./commands";
 import { debounce, h } from "./dom";
 import { icons } from "./icons";
 import { keepTabInside, toast } from "./menu";
@@ -80,6 +80,11 @@ export function openSettings(): void {
     const u = state.update;
     version.textContent = `Version ${state.version}${u?.state === "checking" ? " · checking…" : u?.state === "available" ? ` · ${u.version} is available` : u?.state === "ready" ? ` · ${u.version} is ready to install` : u?.state === "error" ? ` · could not check (${u.detail ?? "offline"})` : ""}`;
   };
+  /** Closes the sheet and runs a command that opens something behind it. */
+  const leave = (command: string): void => {
+    done();
+    runCommand(command);
+  };
   const keys = allCommands()
     .filter((c) => c.keys?.length)
     .map((c) => h("div", { class: "key-row" }, h("span", {}, c.title), h("span", { class: "key-list" }, ...c.keys!.slice(0, 2).map((k) => h("kbd", {}, pretty(k))))));
@@ -93,6 +98,15 @@ export function openSettings(): void {
       row("Effort", "How long the model thinks before it answers.", select("effort", EFFORTS.map((e) => [e, EFFORT_LABEL[e]]))),
       row("Permissions", "What the agent may do without asking.", select("permission", PERMISSIONS.map((p) => [p, PERMISSION_LABEL[p]]))),
       row("Claude Code command", "The CLI CodeCork runs. It must already be logged in.", text("claudePath", "claude")),
+      state.project
+        ? h(
+            "div",
+            { class: "set-row" },
+            h("span", { class: "set-text" }, h("span", { class: "set-label" }, "Memory, skills and tools"), h("span", { class: "set-detail" }, "What Claude remembers between chats, and what it can use in this project.")),
+            h("button", { type: "button", class: "btn", "data-open": "memory", onclick: () => leave("memory.open") }, "Memory"),
+            h("button", { type: "button", class: "btn", "data-open": "session", onclick: () => leave("claude.capabilities") }, "Skills and tools"),
+          )
+        : null,
     ),
     section(
       "Select to edit",

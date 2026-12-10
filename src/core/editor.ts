@@ -33,6 +33,11 @@ export interface EditorPort {
   showDiff(file: string, before: string): Promise<void>;
   /** One line in the status bar, or clear it. */
   status(text: string | null): void;
+  /**
+   * Someone else wrote the file on disk (the CLI's own Edit and Write tools do): what is on disk is now the truth,
+   * so any unsaved text held for it is dropped, and the code pane shows the lines that changed.
+   */
+  changed?(file: string, line: number, lines: number, created?: boolean): void;
 }
 
 export class StaleEditError extends Error {
