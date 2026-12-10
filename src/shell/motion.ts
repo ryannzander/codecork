@@ -294,6 +294,8 @@ export class ListMotion {
   private inkAnim: Animation | null = null;
   /** How far along each looping animation was (a "working" dot), so a redraw does not start it over. */
   private loops = new Map<string, number>();
+  /** How far along each item's entrance was, so a redraw in the middle of one does not cut it short. */
+  private arrivals = new Map<string, number>();
 
   constructor(
     private readonly host: HTMLElement,
@@ -322,11 +324,84 @@ export class ListMotion {
     return out;
   }
 
+  private arrivalsNow(): Map<string, number> {
+    const out = new Map<string, number>();
+    for (const el of this.items()) {
+      if (el.dataset.new === undefined) continue;
+      const key = this.opts.key(el);
+      const entrance = el.getAnimations().find((a) => a instanceof CSSAnimation && !endless(a));
+      if (key && entrance && entrance.playState !== "finished" && typeof entrance.currentTime === "number") out.set(key, entrance.currentTime);
+    }
+    return out;
+  }
+
+  /** The new copy of an item that was still arriving goes on arriving from where the old one had got to. */
+  private carryOn(arrivals: Map<string, number>): void {
+    if (arrivals.size === 0) return;
+    for (const el of this.items()) {
+      const key = this.opts.key(el);
+      const t = key ? arrivals.get(key) : undefined;
+      if (t === undefined || el.dataset.new !== undefined) continue;
+      el.dataset.new = "";
+      const entrance = el.getAnimations().find((a) => a instanceof CSSAnimation && !endless(a));
+      if (entrance) entrance.currentTime = t;
+      unmarkLater(el);
+    }
+  }
+
+  /** What the list shows, without measuring anything: which items, in which order, which one is selected. */
+  private mark(els: Iterable<Node>): string {
+    let out = "";
+    for (const el of els) {
+      if (!(el instanceof HTMLElement) || el === this.inkEl || el.dataset.leaving !== undefined) continue;
+      out += `${this.opts.key(el) ?? ""}:${this.opts.active && el.matches(this.opts.active) ? 1 : 0}:${el.textContent?.length ?? 0}|`;
+    }
+    return out;
+  }
+
+  /**
+   * True when drawing `next` would put the same items in the same places as now and nothing is on
+   * its way: then there is nothing to carry, and nothing needs measuring. Most redraws are like this
+   * (a chat's "working" dot coming on, a time ticking over), many of them while a reply streams in.
+   */
+  unchanged(next: Iterable<Node>): boolean {
+    if (!this.drawn || this.host.querySelector("[data-leaving]")) return false;
+    if (this.inkAnim?.playState === "running") return false;
+    if (this.mark(next) !== this.mark(this.host.children)) return false;
+    return !this.host.getAnimations({ subtree: true }).some((a) => a.id === MOVE_ID);
+  }
+
+  /** Redraws without moving anything, keeping only what loops (a "working" dot) in step. */
+  quietly(redraw: () => void): void {
+    const loops = new Map<string, number>();
+    for (const [key, a] of this.loopsNow()) if (typeof a.currentTime === "number") loops.set(key, a.currentTime);
+    const arrivals = this.arrivalsNow();
+    redraw();
+    this.carryOn(arrivals);
+    if (loops.size === 0) return;
+    for (const [key, a] of this.loopsNow()) {
+      const t = loops.get(key);
+      if (t !== undefined) a.currentTime = t;
+    }
+  }
+
+  /**
+   * A redraw that shows no change of its own (the list was scrolled): nothing is measured or moved,
+   * but what was arriving goes on arriving, and from here on a new item is an arrival.
+   */
+  plainly(redraw: () => void): void {
+    const arrivals = this.arrivalsNow();
+    redraw();
+    this.carryOn(arrivals);
+    this.drawn = true;
+  }
+
   /** Notes where everything is. */
   read(): void {
     if (calm()) return;
     this.loops.clear();
     for (const [key, a] of this.loopsNow()) if (typeof a.currentTime === "number") this.loops.set(key, a.currentTime);
+    this.arrivals = this.arrivalsNow();
     const spots = new Map<string, Spot>();
     let active: string | null = null;
     for (const el of this.items()) {
@@ -377,6 +452,8 @@ export class ListMotion {
         unmarkLater(el);
       }
     }
+    this.carryOn(this.arrivals);
+    this.arrivals = new Map();
     if (this.opts.exits && !first) {
       for (const [key, was] of before.spots) {
         if (seen.has(key) || was.el.isConnected) continue;
@@ -445,8 +522,16 @@ export function smoothList(host: HTMLElement, opts: ListOptions): ListMotion {
   const list = new ListMotion(host, opts);
   const redraw = host.replaceChildren.bind(host);
   host.replaceChildren = (...nodes: (Node | string)[]): void => {
-    if (calm() || !host.isConnected || opts.when?.() === false) {
+    if (calm() || !host.isConnected) {
       redraw(...nodes);
+      return;
+    }
+    if (opts.when?.() === false) {
+      list.plainly(() => redraw(...nodes));
+      return;
+    }
+    if (list.unchanged(nodes as Node[])) {
+      list.quietly(() => redraw(...nodes));
       return;
     }
     list.read();

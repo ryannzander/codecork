@@ -133,7 +133,7 @@
 .tab[data-new] { animation: tab-in var(--dur-std) var(--ease-out); transform-origin: 0 50%; }
 @keyframes tab-in { from { opacity: 0; transform: translateX(-10px) scaleX(.86); } }
 .tab.ghost { pointer-events: none; z-index: 0; }
-.tab.ghost[data-leaving] { opacity: 0; scale: .9; transition: opacity var(--dur-exit) var(--ease-exit), scale var(--dur-exit) var(--ease-exit); }
+.tab.ghost[data-leaving] { opacity: 0; scale: .9; transition: opacity var(--dur-instant) ease-out, scale var(--dur-exit) var(--ease-exit); }
 /* The copy that leaves is new to the page, so it is told where it starts from. */
 @starting-style { .tab.ghost[data-leaving] { opacity: 1; scale: 1; } }
 .tab-x { transition: opacity var(--dur-snap) ease-out, background-color var(--t) ease-out, color var(--t) ease-out, scale var(--dur-snap) var(--ease-out); }
@@ -150,16 +150,17 @@
 .list, .rail-switch { position: relative; isolation: isolate; }
 .ink { z-index: -1; }
 .rail-switch .ink { background: var(--surface-3); border-radius: 6px; }
-.row[data-new] { animation: row-in var(--dur-std) var(--ease-out); }
+/* A new row waits a moment for the rows below it to get out of its way, and one that goes is gone before they close up. */
+.row[data-new] { animation: row-in var(--dur-std) var(--ease-out) 60ms backwards; }
 @keyframes row-in { from { opacity: 0; transform: translateX(-8px); } }
-.row.ghost[data-leaving] { opacity: 0; translate: -8px 0; transition: opacity var(--dur-exit) var(--ease-exit), translate var(--dur-exit) var(--ease-exit); }
+.row.ghost[data-leaving] { opacity: 0; translate: -8px 0; transition: opacity var(--dur-instant) ease-out, translate var(--dur-exit) var(--ease-exit); }
 @starting-style { .row.ghost[data-leaving] { opacity: 1; translate: 0 0; } }
 :root.live .rail-body > * { transition: opacity var(--dur-std) ease-out, translate var(--dur-std) var(--ease-out); }
 @starting-style { :root.live .rail-body > * { opacity: 0; translate: 0 6px; } }
 .row .dot.wait { position: relative; box-shadow: none; }
 .row .dot.wait::after { content: ""; position: absolute; inset: -4px; border-radius: 50%; background: var(--amber); animation: beacon 2.4s ease-out infinite; }
 @keyframes beacon { 0% { transform: scale(.4); opacity: .55; } 70%, 100% { transform: scale(1.2); opacity: 0; } }
-.frow[data-new] { animation: fade-in var(--dur-std) ease-out; }
+.frow[data-new] { animation: fade-in var(--dur-snap) ease-out 70ms backwards; }
 .led { transition: background-color var(--dur-emph) ease-out; }
 
 /* ---- chat ---------------------------------------------------------------------------- */

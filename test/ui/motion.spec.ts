@@ -288,6 +288,42 @@ async function repliesThenEnds(app: AppPage): Promise<void> {
   await expect(app.chat(id).locator(".jump")).toBeHidden();
 }
 
+test("a row that is redrawn while it arrives goes on arriving, and rows make room before it shows", async ({ app }) => {
+  const page = app.page;
+  // The entrance is stretched so that the test cannot miss it, however busy the machine is.
+  await page.addStyleTag({ content: ".frow[data-new] { animation-duration: 4s !important; }" });
+  await page.locator('.rail-switch button[title="Files"]').click();
+  const folder = page.locator(".frow", { hasText: "app" }).first();
+  await expect(folder).toBeVisible();
+  await app.rest();
+  await folder.click();
+  const arriving = page.locator(".frow[data-new]");
+  await expect(arriving).not.toHaveCount(0);
+  // It holds back while the rows below it get out of its way.
+  const held = await arriving.first().evaluate((row) => ({ delay: parseFloat(getComputedStyle(row).animationDelay), fill: getComputedStyle(row).animationFillMode }));
+  expect(held.delay).toBeGreaterThan(0);
+  expect(held.fill).toBe("backwards");
+
+  const progress = (): Promise<number> =>
+    arriving.first().evaluate((row) => Number(row.getAnimations().find((a) => a instanceof CSSAnimation)?.currentTime ?? -1));
+  await expect.poll(progress).toBeGreaterThan(300);
+  const result = await page.evaluate(async () => {
+    const first = (): HTMLElement => document.querySelector<HTMLElement>(".frow[data-new]")!;
+    const before = first();
+    const title = before.title;
+    const was = Number(before.getAnimations().find((a) => a instanceof CSSAnimation)!.currentTime);
+    // Scrolling draws the rows again.
+    document.querySelector(".ftree")!.dispatchEvent(new Event("scroll"));
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(null))));
+    const after = [...document.querySelectorAll<HTMLElement>(".frow")].find((row) => row.title === title)!;
+    const entrance = after.getAnimations().find((a) => a instanceof CSSAnimation);
+    return { redrawn: after !== before, marked: after.dataset.new !== undefined, was, now: Number(entrance?.currentTime ?? -1) };
+  });
+  expect(result.redrawn).toBe(true);
+  expect(result.marked).toBe(true);
+  expect(result.now).toBeGreaterThanOrEqual(result.was);
+});
+
 test("a long reply that is redrawn when it ends leaves the thread at its end", async ({ app }) => {
   await repliesThenEnds(app);
 });

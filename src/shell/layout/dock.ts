@@ -377,7 +377,9 @@ export class Dock {
       }
       // It leaves over the top of whatever has already taken its place.
       const { far, rest } = trip(box, fresh, dock);
-      depart(el, [{ ...rest, zIndex: 3 }, { ...far, zIndex: 3 }], { duration, easing });
+      // Closed in front of another tab of its group: it goes quickly, so its text is not left hanging over the next one.
+      const swapped = "opacity" in far && fresh.some((b) => b.x <= box.x + 1 && b.y <= box.y + 1 && b.x + b.w >= box.x + box.w - 1 && b.y + b.h >= box.y + box.h - 1);
+      depart(el, [{ ...rest, zIndex: 3 }, { ...far, zIndex: 3 }], swapped ? { duration: DUR.exit, easing: EASE.exit } : { duration, easing });
       this.fly(el.getAnimations().find((a) => a.id === "codecork-move"));
     }
   }
@@ -646,9 +648,18 @@ export class Dock {
       );
       // Tabs that stay slide to their new places, a new one arrives, a closed one fades where it was,
       // and the highlight glides to the tab now in front.
+      const strip: HTMLElement[] = [...nodes, h("div", { class: "tab-fill" }), ...(multi ? [actions] : [])];
+      const draw = (): void => {
+        frame.tabs.replaceChildren(...strip);
+        frame.tabs.querySelector<HTMLElement>(".tab.active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+      };
+      // The same tabs in the same places (only a badge came on or went off): nothing to carry, nothing to measure.
+      if (frame.motion.unchanged(strip)) {
+        frame.motion.quietly(draw);
+        continue;
+      }
       frame.motion.read();
-      frame.tabs.replaceChildren(...nodes, h("div", { class: "tab-fill" }), multi ? actions : "");
-      frame.tabs.querySelector<HTMLElement>(".tab.active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+      draw();
       frame.motion.play();
     }
   }
