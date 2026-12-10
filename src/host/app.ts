@@ -8,7 +8,7 @@ import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { titleFrom, transcript, type Chat, type ChatEvent, type Usage } from "../core/chat";
+import { newChat, titleFrom, transcript, type Chat, type ChatEvent, type Usage } from "../core/chat";
 import type { ContentBlock } from "../core/claude/process";
 import { DevServer, hasDevScript } from "../core/devServer";
 import { clampEffort, EFFORTS, MODELS, PERMISSIONS, type Effort, type Permission } from "../core/models";
@@ -71,6 +71,23 @@ export interface Session {
   queues: Map<string, { id: string; text: string; images: string[]; files?: string[] }[]>;
 }
 
+/** A message sent on the user's behalf with nobody typing it: one run of a scheduled task. */
+export interface RunRequest {
+  /** The chat's name in the list. */
+  title: string;
+  text: string;
+  /** Unset: the app's default model and effort. */
+  model?: string;
+  effort?: Effort;
+  permission: Permission;
+  /** Notes sent ahead of the message. */
+  context?: string;
+  /** How long the turn may take, in ms. */
+  timeout?: number;
+  /** The id the new chat is to have, so the caller can recognise its end however early that comes. Unset: a fresh one. */
+  chat?: string;
+}
+
 /** A named group of calls the shell can make. Methods get the call's arguments as sent. */
 export type Service = Record<string, (...args: never[]) => unknown>;
 
@@ -112,6 +129,7 @@ export class App {
    *   "project" (dir | null)   the open project changed
    *   "session-closed" (dir)   a project's session ended (closed, or reaped in the background)
    *   "turn-end" (dir, chat)   the agent finished a turn in that project
+   *   "turn-ask" (dir, chat, waiting)   the agent asked for a yes or no (true), or got its answer (false)
    *   "edited" (dir, file)     the agent or the code pane changed a file
    *   "dispose" ()             the app is quitting
    *   "windows" (count)        a window connected or went away
@@ -459,10 +477,12 @@ export class App {
         break;
       case "ask":
         this.emit(s, { type: "ask", chat, turn: e.turn, block: e.block });
+        this.hooks.emit("turn-ask", s.root, chat, true);
         this.pushState();
         break;
       case "answer":
         this.emit(s, { type: "answer", chat, turn: e.turn, id: e.id, state: e.state });
+        this.hooks.emit("turn-ask", s.root, chat, false);
         this.pushState();
         break;
       case "delta":
@@ -575,6 +595,42 @@ export class App {
     this.dispatch(s, chat, text, images, { note: STARTER_NOTE });
     this.pushState();
     return { chat: chat.id };
+  }
+
+  // ---- runs nobody typed --------------------------------------------------------
+
+  /**
+   * Starts a chat in a project by itself, for a scheduled task. The project need not be the open one, and
+   * nothing in the window moves. What comes of it is an ordinary chat: it can be opened, read and continued.
+   * Rejects with a message fit to show when the run cannot start.
+   */
+  async startRun(dir: string, run: RunRequest): Promise<{ chat: string }> {
+    if (this.disposed) throw new Error("CodeCork is closing");
+    // The same folder may be spelled differently where names ignore case: use the spelling a live session has.
+    const root = [this.current, ...this.sessions.keys()].find((k) => k && samePath(k, dir)) ?? dir;
+    const s = await this.ensureSession(root);
+    const model = run.model ?? this.settings.get().model;
+    const wanted = run.chat && /^[\w-]{1,64}$/.test(run.chat) && !s.chats.get(run.chat) ? run.chat : id();
+    const chat: Chat = { ...newChat(wanted), title: run.title.replace(/\s+/g, " ").trim().slice(0, 80) || "Scheduled run", model: run.model, effort: run.effort ? (clampEffort(model, run.effort) ?? undefined) : undefined, permission: run.permission };
+    s.chats.add(chat);
+    const turn = id();
+    const text = run.text.slice(0, MAX_TEXT).replace(/[\uD800-\uDBFF]$/, "");
+    this.emit(s, { type: "user", chat: chat.id, item: { kind: "user", id: `u${turn}`, text } });
+    // The dev server is left as it is: a run in a project that is not open should not start one.
+    void s.tasks
+      .sendChat({ chat: chat.id, turn, text, context: run.context, config: this.configOf(chat), rules: this.store.project(s.root)?.rules ?? [], timeout: run.timeout })
+      .catch((err: Error) => this.log(`scheduled run failed: ${err.message}`));
+    this.pushState();
+    return { chat: chat.id };
+  }
+
+  /** Stops a run started with `startRun`, wherever its project is. */
+  stopRun(dir: string, chat: string): void {
+    const s = [...this.sessions.values()].find((x) => samePath(x.root, dir));
+    if (!s) return;
+    s.queues.delete(chat);
+    s.tasks.stopChat(chat);
+    this.pushState();
   }
 
   // ---- projects -----------------------------------------------------------------

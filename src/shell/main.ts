@@ -18,6 +18,7 @@ import { chatPane } from "./panes/chat";
 import { previewPane } from "./panes/preview";
 import { createRail, railOpen, setRail } from "./rail";
 import { app, call, chatEvent, connect, connection, on } from "./rpc";
+import { registerScheduled } from "./scheduled";
 import { openSettings } from "./settings";
 import { changed, getChat, state } from "./store";
 import { createTitlebar } from "./titlebar";
@@ -135,6 +136,7 @@ registerCloud();
 const root = document.getElementById("app")!;
 const main = h("div", { class: "main" }, dock.el, createHome());
 root.append(createTitlebar(), createRail(), main, h("div", { class: "offline-bar" }, "Reconnecting…"));
+registerScheduled();
 
 install();
 // Escape closes whatever floats before it reaches anything else.

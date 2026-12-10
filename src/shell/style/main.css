@@ -6,6 +6,7 @@
 @import "./pr.css";
 @import "./cloud.css";
 @import "./voice.css";
+@import "./schedule.css";
 
 :root {
   --bg: #141414;

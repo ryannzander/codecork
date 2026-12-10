@@ -23,6 +23,7 @@
     "test:ui": "playwright test -c test/ui/playwright.config.ts --trace off",
     "test:e2e": "node test/e2e/run.mjs",
     "test:app": "xvfb-run -a node test/app/smoke.mjs",
+    "test:app:background": "xvfb-run -a node test/app/background.mjs",
     "dist": "node esbuild.mjs --production && electron-builder --config build/pack.cjs --publish never"
   },
   "devDependencies": {

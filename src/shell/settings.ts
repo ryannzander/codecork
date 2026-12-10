@@ -125,6 +125,13 @@ export function openSettings(): void {
       row("Tell me when a turn finishes", "Only while CodeCork is in the background.", toggle("notify")),
       row("Play a sound", "", toggle("sound")),
     ),
+    state.desktop
+      ? section(
+          "Scheduled tasks",
+          row("Open CodeCork when I log in", "Tasks run only while CodeCork is running.", toggle("launchAtLogin")),
+          state.platform === "linux" ? null : row("Keep running when I close the window", "While a scheduled task is switched on.", toggle("keepRunning")),
+        )
+      : null,
     section(
       "Projects",
       row("New projects folder", "Where “Start from scratch” puts them.", text("projectsFolder")),

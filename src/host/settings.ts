@@ -38,6 +38,10 @@ export interface AppSettings {
   voiceModel: "tiny" | "base" | "small";
   /** Program the terminal runs; empty means the login shell. */
   shell: string;
+  /** Desktop app: start CodeCork when the computer's user logs in, so scheduled tasks can run. */
+  launchAtLogin: boolean;
+  /** Desktop app: closing the window leaves CodeCork running while scheduled tasks are switched on. */
+  keepRunning: boolean;
 }
 
 export function defaultSettings(): AppSettings {
@@ -60,6 +64,8 @@ export function defaultSettings(): AppSettings {
     autosave: true,
     voiceModel: "base",
     shell: "",
+    launchAtLogin: false,
+    keepRunning: true,
   };
 }
 
@@ -97,6 +103,8 @@ export function sanitize(raw: unknown, base: AppSettings = defaultSettings()): A
   bool("sound");
   bool("autoUpdate");
   bool("autosave");
+  bool("launchAtLogin");
+  bool("keepRunning");
   if (typeof r.fontSize === "number" && Number.isFinite(r.fontSize)) out.fontSize = Math.min(24, Math.max(10, Math.round(r.fontSize)));
   if (!out.claudePath.trim()) out.claudePath = base.claudePath;
   if (!out.model.trim()) out.model = base.model;

@@ -88,6 +88,8 @@ export interface ChatRequest {
   transcript?: string;
   /** Command prefixes the user has allowed for good in this project. */
   rules?: string[];
+  /** How long the turn may take, in ms, when it is not the usual limit (a scheduled run sets its own). */
+  timeout?: number;
 }
 
 interface ChatEntry {
@@ -366,7 +368,7 @@ export class TaskManager {
     let outcome: { state: TurnState; detail?: string } = { state: "done" };
     let again = false;
     try {
-      await this.converse(task, entry.proc, content, CHAT_TIMEOUT, entry);
+      await this.converse(task, entry.proc, content, req.timeout ?? CHAT_TIMEOUT, entry);
       const unsaved = await this.unsaved(task);
       if (unsaved) outcome = { state: "failed", detail: unsaved };
     } catch (err) {

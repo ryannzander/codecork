@@ -7,9 +7,12 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { app, dialog, nativeTheme, shell } from "electron";
 import { startHost, type Host, type Service } from "../host";
+import { schedulerOf } from "../host/services/schedule";
+import { installBackground } from "./background";
 import { adoptShellEnv } from "./env";
 import { describe, openLog } from "./log";
 import { installMenu } from "./menu";
+import { startsHidden } from "./policy";
 import { Updater } from "./updater";
 import { createWindow, type AppWindow } from "./window";
 
@@ -124,6 +127,8 @@ function nativeService(): Service {
     },
     zoom: (delta: number) => view!.zoom(typeof delta === "number" && Number.isFinite(delta) ? delta : 0),
     devtools: () => win().webContents.toggleDevTools(),
+    // The window may be hidden while the app stays for its scheduled tasks; a notification brings it back.
+    show: () => focus(),
   };
 }
 
@@ -145,8 +150,11 @@ async function start(): Promise<void> {
     open(folderFrom(argv, cwd));
     focus();
   });
-  // One window: closing it ends the app, on macOS too.
+  // One window: closing it ends the app, on macOS too. (While scheduled tasks are switched on the
+  // window is hidden instead of closed, so this does not fire: see background.ts.)
   app.on("window-all-closed", quit);
+  // macOS: a click on the Dock icon while the window is hidden.
+  app.on("activate", focus);
   // Cmd+Q, the Dock, a logout, SIGTERM: all arrive here. The quit is held until the host has stopped.
   app.on("before-quit", (e) => {
     if (exiting) return;
@@ -215,7 +223,28 @@ async function start(): Promise<void> {
     origin: host.origin,
     stateFile: path.join(app.getPath("userData"), "window.json"),
     dark: theme === "dark" || (theme === "system" && nativeTheme.shouldUseDarkColors),
+    hidden: startsHidden(process.argv),
     log,
+  });
+  // Scheduled tasks only run while the app does: with one switched on, closing the window hides it.
+  const background = installBackground({
+    win: () => view?.win,
+    enabledTasks: () => schedulerOf(core)?.enabledCount() ?? 0,
+    keepRunning: () => core.settings.get().keepRunning,
+    quitting: () => quitting || exiting,
+    show: focus,
+    quit,
+    log,
+  });
+  view.win.on("close", (e) => background.onClose(e));
+  view.win.on("show", () => background.shown());
+  if (startsHidden(process.argv)) background.startHidden();
+  let atLogin = core.settings.get().launchAtLogin;
+  background.setLaunchAtLogin(atLogin, true);
+  core.listen((msg) => {
+    if (msg.type !== "state" || msg.state.settings.launchAtLogin === atLogin) return;
+    atLogin = msg.state.settings.launchAtLogin;
+    background.setLaunchAtLogin(atLogin);
   });
   // The host tells its windows about every change; the only one that matters here is the theme.
   core.listen((msg) => {
