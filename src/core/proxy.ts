@@ -11,6 +11,7 @@ import * as net from "node:net";
 import type { Duplex } from "node:stream";
 import { WebSocket, WebSocketServer } from "ws";
 import { HtmlInjector } from "./inject";
+import { APP_COOKIE, withoutAppCookie } from "./net";
 import { OVERLAY_PATH, WS_PATH, type HostMessage, type OverlayMessage } from "./protocol";
 
 export interface ProxyOptions {
@@ -94,7 +95,17 @@ export class PreviewProxy extends EventEmitter<ProxyEvents> {
 
   // ---- http -------------------------------------------------------------
 
+  /** Only this machine may use the proxy: a page elsewhere that points a name of its own at 127.0.0.1 is turned away. */
+  private local(req: http.IncomingMessage): boolean {
+    const host = req.headers.host ?? "";
+    return LOCAL.test(host) || !!this.opts.allowedHosts?.includes(host);
+  }
+
   private onRequest(req: http.IncomingMessage, res: http.ServerResponse): void {
+    if (!this.local(req)) {
+      res.writeHead(403, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" }).end("Forbidden");
+      return;
+    }
     const path = (req.url ?? "/").split("?")[0];
     if (path === OVERLAY_PATH) {
       res.writeHead(200, { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-store" });
@@ -118,6 +129,13 @@ export class PreviewProxy extends EventEmitter<ProxyEvents> {
       },
       (up) => {
         const outHeaders = { ...up.headers };
+        // The previewed app must not be able to replace or shadow the cookie the window signs in with.
+        const set = up.headers["set-cookie"];
+        if (set) {
+          const kept = set.filter((c) => c.split("=")[0]!.trim().toLowerCase() !== APP_COOKIE);
+          if (kept.length) outHeaders["set-cookie"] = kept;
+          else delete outHeaders["set-cookie"];
+        }
         const type = String(up.headers["content-type"] ?? "");
         const location = up.headers.location;
         if (location?.startsWith(this.target.origin)) {
@@ -152,6 +170,10 @@ export class PreviewProxy extends EventEmitter<ProxyEvents> {
   private upstreamHeaders(incoming: http.IncomingHttpHeaders): http.OutgoingHttpHeaders {
     const headers: http.OutgoingHttpHeaders = { ...incoming };
     headers.host = this.target.host;
+    // Cookies are shared between ports of one host, so the browser sends the window's own sign-in cookie here too. It stops here.
+    const cookie = withoutAppCookie(incoming.cookie);
+    if (cookie) headers.cookie = cookie;
+    else delete headers.cookie;
     // Next compares Origin with Host for Fast Refresh and Server Actions.
     if (incoming.origin) headers.origin = this.target.origin;
     if (incoming.referer) {
@@ -175,6 +197,10 @@ export class PreviewProxy extends EventEmitter<ProxyEvents> {
         return;
       }
       this.wss.handleUpgrade(req, socket, head, (ws) => this.onOverlay(ws));
+      return;
+    }
+    if (!this.local(req)) {
+      socket.end("HTTP/1.1 403 Forbidden\r\n\r\n");
       return;
     }
     this.tunnel(req, socket, head);

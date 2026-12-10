@@ -59,7 +59,12 @@ export class DevServer extends EventEmitter<Events> {
   /** Installs dependencies if they are missing, then starts the dev script. Safe to call again. */
   start(): Promise<void> {
     if (this.state === "ready") return Promise.resolve();
-    this.starting ??= this.boot().finally(() => (this.starting = undefined));
+    if (!this.starting) {
+      const boot = this.boot().finally(() => {
+        if (this.starting === boot) this.starting = undefined;
+      });
+      this.starting = boot;
+    }
     return this.starting;
   }
 
@@ -70,6 +75,8 @@ export class DevServer extends EventEmitter<Events> {
 
   async stop(): Promise<void> {
     this.run++;
+    // A start that is under way is abandoned: the next one must begin again, not wait on this one.
+    this.starting = undefined;
     const child = this.child;
     this.child = undefined;
     if (child) await killTree(child);

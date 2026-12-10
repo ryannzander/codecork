@@ -247,6 +247,12 @@ try {
   // ---- a second launch hands over its folder ----------------------------------------
   const second = spawn(packaged ?? require("electron"), [...args, project], { env, cwd: tmp, stdio: "ignore" });
   check("second launch exits at once", (await within(exitOf(second), 15_000)) === 0);
+  // A folder never opened here is not started behind the user's back: the window asks first.
+  // (Looked up in the page itself: the navigation refused earlier leaves Playwright's own locators waiting.)
+  const dialog = () => page.evaluate(() => document.querySelector('[role="alertdialog"][aria-label="Open this folder?"]')?.textContent ?? null);
+  const asked = await until("the window to ask about the new folder", dialog, 15_000);
+  check("a new folder waits for a yes, and the question names it", (await call("app", "state")).project?.path !== project && asked.includes(path.basename(project)), asked.slice(0, 120));
+  await page.evaluate(() => [...document.querySelectorAll('[role="alertdialog"] button')].find((b) => b.textContent === "Open")?.click());
   const opened2 = await until("the project to open with its preview running", async () => {
     const s = await call("app", "state");
     return s.project?.path === project && s.preview.state === "ready" ? s : s.preview.state === "failed" ? Promise.reject(new Error(`preview failed: ${s.preview.detail}`)) : null;

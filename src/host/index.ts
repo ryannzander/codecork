@@ -11,6 +11,8 @@ export interface HostOptions extends AppOptions, ServerOptions {
   open?: string;
   /** Start on the home screen even if a project was open last time. */
   fresh?: boolean;
+  /** False when `open` did not come from the person at the keyboard (a file manager, another program): ask first. */
+  trustOpen?: boolean;
 }
 
 export interface Host {
@@ -28,7 +30,7 @@ export async function startHost(opts: HostOptions): Promise<Host> {
   const server = new Server(app, opts);
   const port = await server.listen();
   // The last project comes back in the background: the window does not wait for it.
-  if (!opts.fresh || opts.open) void app.restore(opts.open).catch((err: Error) => app.log(`restore failed: ${err.message}`));
+  if (!opts.fresh || opts.open) void app.restore(opts.open, opts.trustOpen !== false).catch((err: Error) => app.log(`restore failed: ${err.message}`));
   let stopping: Promise<void> | undefined;
   return {
     app,

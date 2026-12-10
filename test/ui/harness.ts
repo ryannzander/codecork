@@ -423,7 +423,7 @@ export class AppServer {
     if (!this.project) throw new Error("reset() is for servers that were started with a project");
     let state = await this.state();
     if (state.project?.path !== this.project) {
-      await this.rpc("app", "openProject", this.project);
+      await this.rpc("app", "openProject", this.project, true);
       state = await this.state();
     }
     for (const c of state.chats) if (c.running) await this.rpc("app", "stop", c.id);

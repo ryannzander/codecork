@@ -66,8 +66,13 @@ function open(folder: string | undefined): void {
     pendingOpen = folder;
     return;
   }
-  host.app.openProject(folder).then(
-    (result) => "error" in result && log(`open ${folder}: ${result.error}`),
+  const running = host;
+  running.app.openProject(folder).then(
+    (result) => {
+      if ("error" in result) log(`open ${folder}: ${result.error}`);
+      // Never opened before: the window asks, and opens it on a yes.
+      else if ("confirm" in result) running.app.push("app", "confirm-open", { path: result.confirm });
+    },
     (err) => log(`open ${folder}: ${describe(err)}`),
   );
 }
@@ -167,6 +172,9 @@ async function start(): Promise<void> {
     // The same address every launch, so what the window keeps in browser storage (the speech model) is still there next time.
     preferPort: app.isPackaged ? 48137 : 48138,
     open: pendingOpen,
+    // A folder can reach the app from a double-click in a file manager: it is asked about like any other new one.
+    trustOpen: false,
+    confirmNewFolders: true,
     log,
     platform: {
       pickFolder: async () => {

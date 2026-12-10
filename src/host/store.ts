@@ -100,13 +100,16 @@ function validItem(i: unknown): i is Item {
   return true;
 }
 
+const LOOPBACK = /^(localhost|[\w-]+(\.[\w-]+)*\.localhost|127(\.\d{1,3}){3}|0\.0\.0\.0|\[::1\])$/i;
+
 /** A dev server address the preview can be pointed at, or null. */
 export function devServerAddress(value: unknown): string | null {
   if (typeof value !== "string" || value.length > 500) return null;
   const text = value.trim();
   try {
     const url = new URL(text);
-    return (url.protocol === "http:" || url.protocol === "https:") && url.hostname ? text : null;
+    // This machine only: what the preview shows can ask the agent for changes, which is not a power to hand to a site elsewhere.
+    return (url.protocol === "http:" || url.protocol === "https:") && LOOPBACK.test(url.hostname) ? text : null;
   } catch {
     return null;
   }

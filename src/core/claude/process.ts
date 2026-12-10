@@ -22,6 +22,8 @@ export interface ClaudeOptions {
   /** Built-in tools to expose: "" for none, or e.g. "Read,Grep,Glob". */
   tools: string;
   allowedTools?: string[];
+  /** Permission rules that are refused whatever else is allowed, e.g. `Read(./.env)`. */
+  disallowedTools?: string[];
   /** MCP servers; only these are loaded. */
   mcp?: Record<string, { type: "http"; url: string; headers?: Record<string, string> }>;
   /** Which settings files the CLI reads: "" for none, "project" for CLAUDE.md and project settings. */
@@ -147,8 +149,9 @@ export class ClaudeProcess extends EventEmitter<Events> {
     const o = this.opts;
     const file = (name: string, content: string): string => {
       const p = path.join(o.scratch, `${process.pid}-${this.id}-${name}`);
-      fs.mkdirSync(o.scratch, { recursive: true });
-      fs.writeFileSync(p, content);
+      // The MCP file holds the address of this session's tools: nobody else on the machine reads it.
+      fs.mkdirSync(o.scratch, { recursive: true, mode: 0o700 });
+      fs.writeFileSync(p, content, { mode: 0o600 });
       this.files.push(p);
       return p;
     };
@@ -168,6 +171,7 @@ export class ClaudeProcess extends EventEmitter<Events> {
     if (o.appendSystemPrompt !== undefined) args.push("--append-system-prompt-file", file("append.txt", o.appendSystemPrompt));
     if (o.mcp) args.push("--mcp-config", file("mcp.json", JSON.stringify({ mcpServers: o.mcp })));
     if (o.allowedTools?.length) args.push("--allowedTools", o.allowedTools.join(","));
+    if (o.disallowedTools?.length) args.push("--disallowedTools", o.disallowedTools.join(","));
     if (o.effort) args.push("--effort", o.effort);
     if (o.resume) args.push("--resume", o.resume);
     if (o.permissionTool) args.push("--permission-prompt-tool", o.permissionTool);

@@ -271,6 +271,24 @@ describe("DevServer", () => {
     await waitFor(() => !alive(third), "the third server to exit");
   });
 
+  it("restart() while it is still starting, or still installing, ends with a server running", async () => {
+    const t = make({ "node_modules/next/package.json": "{}" });
+    const first = t.dev.start();
+    await waitFor(() => t.dev.state === "starting", "starting");
+    await t.dev.restart();
+    await first;
+    expect(t.dev.state).toBe("ready");
+    expect(await listening(t.dev.url)).toBe(true);
+    await t.dev.stop();
+
+    const u = make();
+    void u.dev.start();
+    expect(u.dev.state).toBe("installing");
+    await u.dev.restart();
+    expect(u.dev.state).toBe("ready");
+    expect(await listening(u.dev.url)).toBe(true);
+  });
+
   it("stop() during the install leaves nothing running and nothing started", async () => {
     const t = make({ "node_modules/other/x": "" });
     const starting = t.dev.start();

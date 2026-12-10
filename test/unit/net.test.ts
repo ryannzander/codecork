@@ -128,6 +128,12 @@ describe("PreviewProxy", () => {
       if (req.url === "/asset.js") {
         res.writeHead(200, { "content-type": "text/javascript", "content-length": "9" });
         res.end("let a = 1");
+      } else if (req.url === "/sets-cookies") {
+        res.writeHead(200, { "content-type": "text/plain", "set-cookie": ["codecork=planted; Path=/", "mine=1; Path=/", "CodeCork=planted-too"] });
+        res.end("ok");
+      } else if (req.url === "/sets-only-ours") {
+        res.writeHead(200, { "content-type": "text/plain", "set-cookie": "codecork=planted" });
+        res.end("ok");
       } else if (req.url === "/redirect") {
         res.writeHead(307, { location: `http://localhost:${(upstream.address() as AddressInfo).port}/there` });
         res.end();
@@ -159,6 +165,42 @@ describe("PreviewProxy", () => {
     expect(res.headers.get("content-security-policy")).toBeNull();
     expect(seen[0]?.["accept-encoding"]).toBe("identity");
     expect(seen[0]?.host).toMatch(/^localhost:\d+$/);
+  });
+
+  it("keeps the app's own cookie away from the dev server, in both directions", async () => {
+    const origin = await boot();
+    await fetch(`${origin}/asset.js`, { headers: { cookie: "theme=dark; codecork=the-window-token; session=abc" } });
+    expect(seen[0]?.cookie).toBe("theme=dark; session=abc");
+    await fetch(`${origin}/asset.js`, { headers: { cookie: "codecork=the-window-token" } });
+    expect(seen[1]?.cookie).toBeUndefined();
+    await fetch(`${origin}/asset.js`, { headers: { cookie: "CodeCork=x; codecorker=kept" } });
+    expect(seen[2]?.cookie).toBe("codecorker=kept");
+    // The previewed app cannot plant a cookie of that name either.
+    const res = await fetch(`${origin}/sets-cookies`);
+    expect(res.headers.getSetCookie()).toEqual(["mine=1; Path=/"]);
+    expect((await fetch(`${origin}/sets-only-ours`)).headers.getSetCookie()).toEqual([]);
+  });
+
+  it("answers only to this machine's own names", async () => {
+    const origin = await boot();
+    const port = Number(new URL(origin).port);
+    const get = (host: string): Promise<number> =>
+      new Promise((resolve, reject) => {
+        http.get({ host: "127.0.0.1", port, path: "/asset.js", headers: { host } }, (res) => resolve(res.statusCode ?? 0)).on("error", reject);
+      });
+    for (const host of [`localhost:${port}`, `127.0.0.1:${port}`, `[::1]:${port}`]) expect(await get(host), host).toBe(200);
+    const before = seen.length;
+    for (const host of [`evil.example:${port}`, "evil.example", `localhost.evil.example:${port}`, `127.0.0.1.evil.example:${port}`]) expect(await get(host), `host "${host}"`).toBe(403);
+    expect(seen.length).toBe(before);
+    // The same for a socket meant for the dev server.
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/_next/hmr`, { headers: { host: `evil.example:${port}` } });
+    const outcome = await new Promise<string>((resolve) => {
+      ws.on("open", () => resolve("open"));
+      ws.on("unexpected-response", (_req, res) => resolve(String(res.statusCode)));
+      ws.on("error", () => resolve("error"));
+    });
+    ws.terminate();
+    expect(outcome).toBe("403");
   });
 
   it("passes other responses through untouched and serves the overlay", async () => {

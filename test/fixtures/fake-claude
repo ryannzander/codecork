@@ -170,7 +170,8 @@ async function onUser(text, images) {
   }
   // The newest marker wins: a transcript of earlier turns may quote older ones.
   const at = text.lastIndexOf("FAKE:script");
-  const scripted = at >= 0 ? [null, text.slice(at + "FAKE:script".length)] : null;
+  // The script is one line of JSON; a prompt built around the user's words may go on after it.
+  const scripted = at >= 0 ? [null, text.slice(at + "FAKE:script".length).split("\n")[0]] : null;
   let kind = [...text.matchAll(/FAKE:([\w-]+)/g)].pop()?.[1] ?? "retry";
   if (turn === 1) first = kind;
   // A model that keeps making the same mistake.

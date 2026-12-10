@@ -637,7 +637,7 @@ test.describe("the layout is remembered", () => {
     expect(live(mine).length).toBe(2);
     await app.page.waitForTimeout(300);
 
-    await server.rpc("app", "openProject", other);
+    await server.rpc("app", "openProject", other, true);
     await expect(app.page.locator(".titlebar .project")).toContainText("second");
     await expect(app.tab("term:1")).toHaveCount(0);
     let s = await app.layout();
@@ -647,13 +647,13 @@ test.describe("the layout is remembered", () => {
     expect(live(s).length).toBe(1);
     await app.page.waitForTimeout(300);
 
-    await server.rpc("app", "openProject", server.project);
+    await server.rpc("app", "openProject", server.project, true);
     await expect(app.page.locator(".titlebar .project")).toContainText("demo");
     await expect(app.tab("term:1")).toBeVisible();
     s = await app.layout();
     expect(s.groups.map(tabs).map((t) => t.filter((p) => !p.startsWith("chat:"))).sort()).toEqual(mine.groups.map(tabs).map((t) => t.filter((p) => !p.startsWith("chat:"))).sort());
 
-    await server.rpc("app", "openProject", other);
+    await server.rpc("app", "openProject", other, true);
     await expect(app.page.locator(".titlebar .project")).toContainText("second");
     s = await app.layout();
     expect(live(s).length).toBe(1);

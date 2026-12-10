@@ -90,6 +90,35 @@ jobs:
             release/*.blockmap
             release/latest*.yml
 
+  # The interface, in a real browser against a real server with a stand-in for the Claude CLI.
+  # Its own job: a failure here is reported, and the installers above are still built.
+  ui:
+    name: Interface tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - run: npx playwright install --with-deps chromium
+
+      - run: node esbuild.mjs
+
+      - run: npm run test:ui
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: interface-test-failures
+          if-no-files-found: ignore
+          retention-days: 7
+          path: .ui-results
+
   release:
     name: Draft release
     needs: build

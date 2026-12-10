@@ -4,7 +4,7 @@ import { ago, h, iconBtn } from "./dom";
 import { icons } from "./icons";
 import { ask, confirm, menu, toast } from "./menu";
 import { split } from "./panes";
-import { app } from "./rpc";
+import { app, on } from "./rpc";
 import { openSettings } from "./settings";
 import { changed, dropChat, save, saved, state } from "./store";
 import { pickProject, startScratch } from "./home";
@@ -158,7 +158,17 @@ function renderChats(): void {
               onauxclick: (e: MouseEvent) => e.button === 1 && openChat(c.id, { tab: true }),
               oncontextmenu: (e: MouseEvent) => {
                 e.preventDefault();
-                chatMenu(c.id, c.title, { x: e.clientX, y: e.clientY });
+                // From the keyboard there is no pointer position: hang the menu on the row.
+                chatMenu(c.id, c.title, e.clientX || e.clientY ? { x: e.clientX, y: e.clientY } : (e.currentTarget as HTMLElement));
+              },
+              // Everything under "More", without a mouse: the menu itself, rename and delete.
+              onkeydown: (e: KeyboardEvent) => {
+                if (e.target !== e.currentTarget || e.metaKey || e.ctrlKey || e.altKey) return;
+                if (e.key === "F10" && e.shiftKey) chatMenu(c.id, c.title, e.currentTarget as HTMLElement);
+                else if (e.key === "F2") void ask({ title: "Rename chat", value: c.title, ok: "Rename" }).then((t) => { if (t) void app.renameChat(c.id, t); });
+                else if (e.key === "Delete" || e.key === "Backspace") void deleteChat(c.id, c.title);
+                else return;
+                e.preventDefault();
               },
             },
             c.cloud ? h("i", { class: "ic", html: icons.cloud }) : null,
@@ -188,9 +198,22 @@ function projectMenu(path: string, name: string, at: { x: number; y: number }): 
   ]);
 }
 
-export async function openProject(path: string): Promise<void> {
-  const r = await app.openProject(path);
+/** Opens a folder, asking first when it has never been opened here. True once it is open. */
+export async function openProject(path: string, trusted = false): Promise<boolean> {
+  let r = await app.openProject(path, trusted);
+  if ("confirm" in r) {
+    const dir = r.confirm;
+    const yes = await confirm(
+      "Open this folder?",
+      `${dir.replace(/^\/(Users|home)\/[^/]+/, "~")}\n\nCodeCork will install this project's packages, run its dev script, and let the agent follow instructions found in it. Only open folders you trust.`,
+      "Open",
+      "primary",
+    );
+    if (!yes) return false;
+    r = await app.openProject(dir, true);
+  }
   if ("error" in r) toast(r.error, { bad: true });
+  return "ok" in r;
 }
 
 function renderProjects(): void {
@@ -271,3 +294,7 @@ export function createRail(): HTMLElement {
   render();
   return el;
 }
+
+// A folder handed to the app from outside (dropped on its icon, named on the command line of a running app): the same question.
+on<{ path: string }>("app", "confirm-open", ({ path }) => void openProject(path));
+void app.waitingFolder().then((path) => void (path && openProject(path)), () => undefined);

@@ -27,6 +27,7 @@ async function main(): Promise<void> {
     port: Number(arg("port") ?? 4780),
     token: arg("token"),
     open: arg("open"),
+    confirmNewFolders: true,
     fresh: process.argv.includes("--fresh"),
     log,
   });

@@ -13,7 +13,7 @@ const MIN = { width: 720, height: 480 };
 const DEFAULT = { width: 1360, height: 860 };
 const ZOOM = { min: -3, max: 4 };
 /** What the page may ask for: the microphone for dictation, and the clipboard. */
-const GRANTED = new Set(["media", "clipboard-read", "clipboard-sanitized-write"]);
+const GRANTED = new Set(["media", "clipboard-read", "clipboard-sanitized-write", "notifications"]);
 
 interface Saved {
   x?: number;

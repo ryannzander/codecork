@@ -16,7 +16,12 @@ const ERROR_LINE = /(^|\s)(⨯|Error:|Failed to compile|Module not found|SyntaxE
 class PreviewView implements PaneView {
   readonly el: HTMLElement;
   private readonly addr = h("input", { class: "addr", spellcheck: "false", "aria-label": "Path", value: "/" });
-  private readonly frame = h("iframe", { allow: "clipboard-read; clipboard-write", title: "Preview" });
+  private readonly frame = h("iframe", {
+    allow: "clipboard-read; clipboard-write",
+    title: "Preview",
+    // Everything an app under development needs, except steering the window that holds it somewhere else.
+    sandbox: "allow-scripts allow-same-origin allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads allow-pointer-lock allow-presentation",
+  });
   private readonly veil = h("div", { class: "veil" });
   private readonly tip = h("div", { class: "tip", hidden: true });
   private readonly warn = h("div", { class: "warnbar", hidden: true });

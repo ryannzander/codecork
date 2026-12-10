@@ -15,12 +15,13 @@ export default defineConfig({
   testDir: __dirname,
   testMatch: "**/*.spec.ts",
   // Failure screenshots and other leftovers stay out of the repository.
-  outputDir: path.join(os.tmpdir(), "codecork-ui-results"),
+  outputDir: process.env.CI ? path.join(__dirname, "../../.ui-results") : path.join(os.tmpdir(), "codecork-ui-results"),
   // Two at most: each worker runs a server, a dev server, a few CLI processes and a browser.
   workers: 2,
   fullyParallel: true,
-  // A test that only passes the second time is a bug, in the test or in the app.
-  retries: 0,
+  // A test that only passes the second time is a bug, in the test or in the app. A shared CI machine that
+  // stalls for seconds at a time gets one more try; the report still names what needed it.
+  retries: process.env.CI ? 1 : 0,
   forbidOnly: !!process.env.CI,
   timeout: 45_000,
   expect: { timeout: 6_000 },

@@ -115,7 +115,10 @@ export interface AppApi {
   exportChat(id: string): string;
   unqueue(chat: string, id: string): void;
   undo(turn: string): Promise<boolean>;
-  openProject(path: string): Promise<{ ok: true } | { error: string }>;
+  /** A folder handed to the app at launch that has never been opened here, once. */
+  waitingFolder(): Promise<string | null>;
+  /** `confirm` comes back for a folder never opened before: ask, then call again with `trusted`. */
+  openProject(path: string, trusted?: boolean): Promise<{ ok: true } | { error: string } | { confirm: string }>;
   closeProject(): Promise<void>;
   forgetProject(path: string): void;
   /** The system's folder dialog; null when there is none (in a browser) or it was cancelled. */

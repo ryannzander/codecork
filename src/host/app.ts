@@ -43,6 +43,11 @@ export interface AppOptions {
   desktop?: boolean;
   platform?: Platform;
   log?: (line: string) => void;
+  /**
+   * Ask before a folder is opened for the first time. Opening one runs its install and dev scripts and hands its
+   * instruction files to the agent, so a folder that arrived from somewhere else must not start by itself.
+   */
+  confirmNewFolders?: boolean;
 }
 
 export interface Session {
@@ -535,8 +540,9 @@ export class App {
       return { error: `Could not create the project: ${(err as Error).message}` };
     }
     this.log(`new project at ${dir}`);
-    const opened = await this.openProject(dir);
+    const opened = await this.openProject(dir, true);
     if ("error" in opened) return opened;
+    if ("confirm" in opened) return { error: "Could not open the new project" };
     const s = await this.ensureSession(dir);
     const chat = s.chats.ensure(true);
     this.dispatch(s, chat, text, images, { note: STARTER_NOTE });
@@ -546,7 +552,7 @@ export class App {
 
   // ---- projects -----------------------------------------------------------------
 
-  async openProject(target: string): Promise<{ ok: true } | { error: string }> {
+  async openProject(target: string, trusted?: boolean): Promise<{ ok: true } | { error: string } | { confirm: string }> {
     if (typeof target !== "string" || !target.trim()) return { error: "No folder given" };
     const picked = path.resolve(target.replace(/^~(?=$|[\\/])/, os.homedir()));
     let stat: fs.Stats;
@@ -561,6 +567,8 @@ export class App {
     // A monorepo: work in the Next.js app inside it.
     const dir = findNextRoot(picked) ?? picked;
     if (this.current && samePath(this.current, dir)) return { ok: true };
+    // A folder already in the list has been opened before; a new one waits for a yes.
+    if (this.opts.confirmNewFolders && trusted !== true && !this.store.project(dir)) return { confirm: dir };
     this.store.touch(dir);
     this.store.setLast(dir);
     this.current = dir;
@@ -592,10 +600,16 @@ export class App {
   }
 
   /** Reopens the project that was open last time, if it is still there. */
-  async restore(explicit?: string): Promise<void> {
+  async restore(explicit?: string, trusted = true): Promise<void> {
     const dir = explicit ?? this.store.last;
-    if (dir && fs.existsSync(dir)) await this.openProject(dir);
+    if (!dir || !fs.existsSync(dir)) return;
+    // The one that was open last time needs no question. One handed over at launch may: the window asks when it is up.
+    const r = await this.openProject(dir, explicit ? trusted : true);
+    if ("confirm" in r) this.asking = r.confirm;
   }
+
+  /** A folder waiting for a yes since launch; handed to the window once. */
+  private asking: string | null = null;
 
   private browse(dir?: string): DirListing {
     const at = path.resolve(typeof dir === "string" && dir ? dir.replace(/^~(?=$|[\\/])/, os.homedir()) : os.homedir());
@@ -719,7 +733,12 @@ export class App {
         this.pushState();
       },
       undo: async (turn) => (await this.session()?.tasks.undo(turn)) ?? false,
-      openProject: (target) => this.openProject(target),
+      openProject: (target, trusted) => this.openProject(target, trusted === true),
+      waitingFolder: async () => {
+        const dir = this.asking;
+        this.asking = null;
+        return dir;
+      },
       closeProject: () => this.closeProject(),
       forgetProject: (target) => {
         if (typeof target !== "string") return;

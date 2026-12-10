@@ -269,7 +269,7 @@ describe("shortcuts: reaching a command", () => {
 
   it("hands the preview only shortcuts with a modifier, and runs them by name", () => {
     let ran = 0;
-    commands.register({ id: "t.chord", title: "Chord", keys: ["mod+f3", "f3", "shift+f3"], run: () => void ran++ });
+    commands.register({ id: "view.chordTest", title: "Chord", keys: ["mod+f3", "f3", "shift+f3"], run: () => void ran++ });
     expect(commands.chords()).toContain("ctrl+f3");
     expect(commands.chords()).not.toContain("f3");
     expect(commands.chords()).not.toContain("shift+f3");
@@ -279,6 +279,23 @@ describe("shortcuts: reaching a command", () => {
     expect(commands.runCombo("shift+f3")).toBe(false);
     expect(commands.runCombo("ctrl+f2")).toBe(false);
     expect(ran).toBe(1);
+  });
+
+  it("lets the preview move the window around, and nothing else", () => {
+    // The page in the preview can fake a shortcut. It must never be able to approve a command, send, save, open a folder or listen.
+    const ran: string[] = [];
+    const ids = ["chat.allow", "chat.deny", "chat.dictate", "project.open", "project.new", "project.close", "file.save", "git.commit", "git.push", "cloud.new", "claude.restart", "preview.restart", "preview.external", "app.devtools", "terminal.new", "files.new", "window.closeTest", "layout.test", "view.test", "app.palette", "chat.focus", "theme.toggle"];
+    ids.forEach((id, i) => commands.register({ id, title: id, keys: [`ctrl+alt+f${(i % 12) + 1}`, `meta+shift+${String.fromCharCode(97 + i)}`], run: () => void ran.push(id) }));
+    const allowed = new Set(["window.closeTest", "layout.test", "view.test", "app.palette", "chat.focus", "theme.toggle"]);
+    ids.forEach((id, i) => {
+      const combo = `meta+shift+${String.fromCharCode(97 + i)}`;
+      expect(commands.runCombo(combo), id).toBe(allowed.has(id));
+      expect(commands.chords().includes(combo), id).toBe(allowed.has(id));
+    });
+    expect(ran.sort()).toEqual([...allowed].sort());
+    // The same keys pressed in the window itself still run everything.
+    expect(dispatch(press("F1", "F1", { ctrlKey: true, altKey: true }))).toBe(true);
+    expect(ran).toContain("chat.allow");
   });
 
   it("shows the first shortcut of a command as its hint", () => {

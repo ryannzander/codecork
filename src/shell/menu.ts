@@ -245,7 +245,7 @@ export function ask(opts: PromptOptions): Promise<string | null> {
 }
 
 /** Asks a yes/no question about something that cannot be undone. */
-export function confirm(title: string, detail: string, ok = "Delete"): Promise<boolean> {
+export function confirm(title: string, detail: string, ok = "Delete", tone: "danger" | "primary" = "danger"): Promise<boolean> {
   return new Promise((resolve) => {
     const restore = document.activeElement as HTMLElement | null;
     const done = (value: boolean): void => {
@@ -253,13 +253,14 @@ export function confirm(title: string, detail: string, ok = "Delete"): Promise<b
       if (restore?.isConnected) restore.focus?.();
       resolve(value);
     };
-    const yes = h("button", { type: "button", class: "btn danger", onclick: () => done(true) }, ok);
+    const yes = h("button", { type: "button", class: `btn ${tone}`, onclick: () => done(true) }, ok);
+    const no = h("button", { type: "button", class: "btn", onclick: () => done(false) }, "Cancel");
     const box = h(
       "div",
       { class: "dialog small", role: "alertdialog", "aria-modal": "true", "aria-label": title },
       h("div", { class: "dialog-title" }, title),
       h("div", { class: "dialog-text" }, detail),
-      h("div", { class: "dialog-foot" }, h("button", { type: "button", class: "btn", onclick: () => done(false) }, "Cancel"), yes),
+      h("div", { class: "dialog-foot" }, no, yes),
     );
     const backdrop = h("div", { class: "backdrop", onpointerdown: (e: PointerEvent) => e.target === backdrop && done(false) }, box);
     box.addEventListener("keydown", (e) => {
@@ -268,6 +269,7 @@ export function confirm(title: string, detail: string, ok = "Delete"): Promise<b
       keepTabInside(box, e);
     });
     document.body.append(backdrop);
-    yes.focus();
+    // A question that can arrive while someone is typing must not be answered yes by the Enter meant for their message.
+    (tone === "primary" ? no : yes).focus();
   });
 }

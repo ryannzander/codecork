@@ -111,7 +111,8 @@ const yielding = new WeakSet<Command>();
 function shellKeyPressed(): boolean {
   const e = window.event;
   if (!(e instanceof KeyboardEvent) || e.type !== "keydown" || !(e.target instanceof Element)) return false;
-  return !!e.target.closest(".term .xterm") && SHELL_KEYS.has(comboOf(e));
+  // A real shell only: the logs pane is drawn with the same widget but nothing in it reads keys.
+  return !!e.target.closest(".term:not(.logs-body) .xterm") && SHELL_KEYS.has(comboOf(e));
 }
 
 /** Makes the commands bound to those keys stand aside for a key pressed inside a terminal. */
@@ -292,7 +293,9 @@ class TerminalView implements PaneView {
       this.xterm.open(this.screen);
       this.fitNow();
       void this.attach();
-      if (this.wantFocus) this.xterm.focus();
+      // Asked for while it could not be given. If another pane has become the one in use since, the keyboard stays there.
+      if (this.wantFocus && tree.activePane(dock.layout) === this.pane.id) this.xterm.focus();
+      this.wantFocus = false;
       return;
     }
     this.fitNow();

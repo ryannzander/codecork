@@ -129,17 +129,24 @@ export function dispatch(e: KeyboardEvent): boolean {
   return false;
 }
 
-/** Shortcuts that include Ctrl, Cmd or Alt: the ones the preview hands back to the window. */
+/**
+ * Commands a shortcut pressed inside the preview may run: the ones that only rearrange the window.
+ * The page in the preview can fake the message that carries such a shortcut, so nothing that approves,
+ * sends, saves, opens a folder or starts the microphone may be on this list.
+ */
+const FROM_PREVIEW = /^(?:window\.|layout\.|view\.|app\.(?:palette|commands|quickOpen|settings|fullscreen)$|chat\.(?:new|newSide|focus)$|files\.show$|theme\.toggle$)/;
+
+/** Shortcuts that include Ctrl, Cmd or Alt and are safe to take from the preview: the ones it hands back to the window. */
 export function chords(): string[] {
-  return [...bindings.keys()].filter((c) => /^(ctrl|meta|alt)\+/.test(c));
+  return [...bindings.entries()].filter(([combo, ids]) => /^(ctrl|meta|alt)\+/.test(combo) && ids.some((id) => FROM_PREVIEW.test(id))).map(([combo]) => combo);
 }
 
-/** Runs whatever is bound to a shortcut that was pressed somewhere the window could not see it. */
+/** Runs what is bound to a shortcut that was pressed inside the preview, if it is one the preview may ask for. */
 export function runCombo(combo: string): boolean {
   if (!/^(ctrl|meta|alt)\+/.test(combo) || dialogOpen()) return false;
   for (const id of bindings.get(combo) ?? []) {
     const c = commands.get(id);
-    if (!c || (c.when && !c.when())) continue;
+    if (!c || !FROM_PREVIEW.test(id) || (c.when && !c.when())) continue;
     run(id);
     return true;
   }

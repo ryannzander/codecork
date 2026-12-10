@@ -39,3 +39,16 @@ export function freePort(): Promise<number> {
     });
   });
 }
+
+/** The cookie that proves a request comes from the app's own window. It must never travel to a dev server. */
+export const APP_COOKIE = "codecork";
+
+/** A Cookie header without the app's own cookie; undefined when nothing else is left. */
+export function withoutAppCookie(cookie: string | undefined): string | undefined {
+  if (!cookie) return cookie;
+  const rest = cookie
+    .split(";")
+    .map((c) => c.trim())
+    .filter((c) => c && c.split("=")[0]!.trim().toLowerCase() !== APP_COOKIE);
+  return rest.length ? rest.join("; ") : undefined;
+}

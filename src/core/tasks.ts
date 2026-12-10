@@ -129,6 +129,19 @@ interface Task {
   heard?: boolean;
 }
 
+/**
+ * Files a request that came from the preview may not read into a prompt, change or create: secrets, and the
+ * standing instructions agents obey. The preview shows a web page, and a script in that page can word a request
+ * as well as a person can; a chat message is typed in the app itself and is not held to this.
+ */
+const OFF_LIMITS = /(^|\/)(\.env(\.[^/]*)?|\.npmrc|\.netrc|\.mcp\.json|CLAUDE(\.local)?\.md|AGENTS\.md)$|(^|\/)(\.claude|\.git|\.ssh)\//i;
+export function offLimits(file: string): boolean {
+  return OFF_LIMITS.test(file.replace(/\\/g, "/"));
+}
+const OFF_LIMITS_NOTE = "That file holds secrets or agent instructions, and a request from the preview may not touch it. The user can ask for it in a chat instead.";
+/** The same, for the CLI's own reading tools. */
+const SECRET_READS = ["Read(./.env)", "Read(./.env.*)", "Read(./**/.env)", "Read(./**/.env.*)", "Read(./.npmrc)", "Read(./.git/**)"];
+
 type EditOutcome = { ok: true; file: string; line: number; saved: boolean; syntax?: string; changed: boolean } | { ok: false; message: string };
 
 const FULL_SYSTEM = `You are running inside CodeCork, a visual app builder. The user selected part of their running Next.js (App Router, Tailwind CSS) app in a live preview and typed a change. Nobody is at the keyboard to answer questions: decide and act.
@@ -605,7 +618,7 @@ export class TaskManager {
     const focusLines = new Map<string, number>();
     for (const w of wanted) {
       const stamp = parseStamp(w.stamp);
-      if (!stamp || focusLines.has(stamp.file)) continue;
+      if (!stamp || focusLines.has(stamp.file) || offLimits(stamp.file)) continue;
       if (files.length >= MAX_QUICK_FILES) break;
       let text: string;
       try {
@@ -753,6 +766,7 @@ export class TaskManager {
         };
       }
       case "create_file": {
+        if (task.mode !== "chat" && offLimits(file)) return { text: OFF_LIMITS_NOTE, isError: true };
         if (await editor.exists(file)) return { text: `${file} already exists. Use edit to change it.`, isError: true };
         const text = String(args.text ?? "");
         const err = syntaxError(file, text);
@@ -780,6 +794,7 @@ export class TaskManager {
   private replace(task: Task, rawFile: string, old: string, replacement: string, opts: { nearLine?: number; requireValid: boolean }): Promise<EditOutcome> {
     const file = this.resolve(rawFile);
     if (!file) return Promise.resolve({ ok: false, message: `${rawFile} is outside the project` });
+    if (task.mode !== "chat" && offLimits(file)) return Promise.resolve({ ok: false, message: OFF_LIMITS_NOTE });
     return this.locked(file, async () => {
       for (let attempt = 0; ; attempt++) {
         let text: string;
@@ -946,6 +961,7 @@ export class TaskManager {
         appendSystemPrompt: FULL_SYSTEM + context,
         tools: "Read,Grep,Glob",
         allowedTools: ["Read", "Grep", "Glob", ...EDIT_TOOLS],
+        disallowedTools: SECRET_READS,
         mcp: { [SERVER_NAME]: { type: "http", url: session.url } },
         // Project settings bring the repo's CLAUDE.md; user-level hooks and plugins stay out.
         settingSources: "project",

@@ -983,7 +983,7 @@ describe("settings, the CLI and the preview", () => {
     await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", () => resolve()));
     const url = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
     try {
-      for (const bad of ["localhost:3000", "ftp://localhost:3000", "http://", "http://a b", "http:// localhost", "javascript:alert(1)", "//localhost:3000", `http://${"h".repeat(600)}`]) {
+      for (const bad of ["localhost:3000", "ftp://localhost:3000", "http://", "http://a b", "http:// localhost", "javascript:alert(1)", "//localhost:3000", `http://${"h".repeat(600)}`, "http://example.com", "https://preview.example.com:3000", "http://localhost.example.com:3000", "http://192.168.1.20:3000", "http://127.0.0.1.example.com"]) {
         await expect(host.call("setDevServer", bad), bad).rejects.toThrow("Use an address like http://localhost:3000");
       }
       expect(host.app.store.project(root)?.devServerUrl).toBeUndefined();
@@ -1280,5 +1280,65 @@ describe("what the window is told", () => {
     } finally {
       await host.stop();
     }
+  });
+});
+
+describe("a folder never opened before", () => {
+  let asking: TestHost;
+  afterEach(async () => {
+    await asking?.stop();
+  });
+
+  it("waits for a yes, and is not asked about again", async () => {
+    asking = await TestHost.start({ confirmNewFolders: true });
+    const root = makeProject({ "package.json": DEV_PKG });
+    log.clear();
+    expect(await asking.raw("app", "openProject", [root])).toEqual({ confirm: root });
+    // Nothing of it has started: no project, no entry in the list, no CLI, no dev server.
+    expect(asking.state().project).toBeNull();
+    expect(asking.state().projects).toEqual([]);
+    await sleep(150);
+    expect(log.starts()).toEqual([]);
+    // Anything but a plain true is still a question.
+    for (const not of [false, "true", 1, {}, null]) expect(await asking.raw("app", "openProject", [root, not]), String(not)).toEqual({ confirm: root });
+    expect(await asking.raw("app", "openProject", [root, true])).toEqual({ ok: true });
+    expect(asking.state().project?.path).toBe(root);
+    await asking.call("closeProject");
+    expect(await asking.raw("app", "openProject", [root])).toEqual({ ok: true });
+    // Taken off the list, it is new again.
+    await asking.call("closeProject");
+    await asking.call("forgetProject", root);
+    expect(await asking.raw("app", "openProject", [root])).toEqual({ confirm: root });
+  });
+
+  it("asks about the app inside a monorepo by the folder it would really run", async () => {
+    asking = await TestHost.start({ confirmNewFolders: true });
+    const mono = makeProject({ "apps/web/next.config.mjs": "export default {}", "apps/web/package.json": "{}" });
+    expect(await asking.raw("app", "openProject", [mono])).toEqual({ confirm: path.join(mono, "apps", "web") });
+  });
+
+  it("does not ask about a project it made itself, or the one that was open last time", async () => {
+    asking = await TestHost.start({ confirmNewFolders: true });
+    const sent = (await asking.call("send", { text: "A tiny page FAKE:say", images: [], scratch: true })) as { chat?: string; error?: string };
+    expect(sent.error).toBeUndefined();
+    const made = asking.state().project!.path;
+    expect(made).toBeTruthy();
+    const dataDir = asking.dataDir;
+    await asking.stop();
+    asking = await TestHost.start({ confirmNewFolders: true, dataDir, keepSettings: true });
+    await asking.app.restore();
+    expect(asking.state().project?.path).toBe(made);
+  });
+
+  it("holds a folder handed over at launch until the window asks about it, once", async () => {
+    asking = await TestHost.start({ confirmNewFolders: true });
+    const root = makeProject();
+    await asking.app.restore(root, false);
+    expect(asking.state().project).toBeNull();
+    expect(await asking.raw("app", "waitingFolder", [])).toBe(root);
+    expect(await asking.raw("app", "waitingFolder", [])).toBeNull();
+    // Named by the person at the keyboard (web mode's --open), it opens straight away.
+    await asking.app.restore(root);
+    expect(asking.state().project?.path).toBe(root);
   });
 });

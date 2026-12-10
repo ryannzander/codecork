@@ -105,6 +105,15 @@ describe("who may talk to the server", () => {
     }
   });
 
+  it("is not fooled by a second cookie of the same name planted ahead of its own", async () => {
+    // Cookies are shared between ports of one host, so a page on another port can add one; it must neither let it in nor lock the window out.
+    expect((await request("/", { cookie: `codecork=planted; codecork=${host.token}` })).status).toBe(200);
+    expect((await request("/", { cookie: `codecork=${host.token}; codecork=planted` })).status).toBe(200);
+    for (const cookie of ["codecork=planted; codecork=also-planted", `xcodecork=${host.token}`, `codecork =${host.token}x`, `other=codecork=${host.token}`]) {
+      expect((await request("/", { cookie })).status, cookie).toBe(403);
+    }
+  });
+
   it("answers only to its own loopback name, so no other site's address can reach it", async () => {
     expect((await request("/", { headers: { host: `localhost:${host.port}` } })).status).toBe(200);
     expect((await request("/", { headers: { host: `LOCALHOST:${host.port}` } })).status).toBe(200);
@@ -154,6 +163,9 @@ describe("what the server serves", () => {
     expect(res.headers["cache-control"]).toBe("no-store");
     expect(res.headers["x-content-type-options"]).toBe("nosniff");
     expect(res.headers["content-security-policy"]).toContain("default-src 'self'");
+    // No other page may put the window in a frame.
+    expect(res.headers["content-security-policy"]).toContain("frame-ancestors 'none'");
+    expect(res.headers["x-frame-options"]).toBe("DENY");
     expect(res.body).toContain(`<html lang="en" data-theme="dark" data-platform="${process.platform === "darwin" ? "mac" : process.platform === "win32" ? "win" : "linux"}">`);
     expect(res.body).toContain("<style>body { margin: 0 }\n</style>");
     expect(res.body).toContain('<link rel="modulepreload" href="/shell/main.js">');

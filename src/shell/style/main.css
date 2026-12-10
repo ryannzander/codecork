@@ -302,7 +302,7 @@ body.dragging-tab * { cursor: grabbing !important; }
   display: flex; flex-direction: column; padding: 16px; gap: 12px; animation: pop .14s var(--ease); }
 .dialog.small { width: min(400px, 100vw - 32px); }
 .dialog-title { font-weight: 600; font-size: 14px; }
-.dialog-text { color: var(--text-2); }
+.dialog-text { color: var(--text-2); white-space: pre-line; overflow-wrap: anywhere; }
 .dialog-head { display: flex; align-items: center; justify-content: space-between; }
 .dialog-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
 .dialog input[type="text"], .dialog input[type="number"], .dialog select { height: 32px; padding: 0 10px; border-radius: 8px; background: var(--surface); border: 1px solid var(--border-2); outline: none; min-width: 0; }

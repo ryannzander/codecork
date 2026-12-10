@@ -6,6 +6,7 @@ import { icons } from "./icons";
 import { menu, toast } from "./menu";
 import type { DirListing } from "./protocol";
 import { app } from "./rpc";
+import { openProject } from "./rail";
 import { changed, state } from "./store";
 
 const STARTERS = ["A habit tracker with streaks", "A coffee roaster landing page", "A kanban board", "A personal finance dashboard"];
@@ -36,9 +37,7 @@ export function endScratch(): void {
 export async function pickProject(): Promise<void> {
   const dir = state.desktop ? await app.pickFolder() : await folderDialog();
   if (!dir) return;
-  const r = await app.openProject(dir);
-  if ("error" in r) toast(r.error, { bad: true });
-  else endScratch();
+  if (await openProject(dir)) endScratch();
 }
 
 function folderDialog(): Promise<string | null> {
@@ -107,11 +106,7 @@ function render(): void {
                   type: "button",
                   class: "recent",
                   title: p.path,
-                  onclick: () =>
-                    void app.openProject(p.path).then((r) => {
-                      if ("error" in r) toast(r.error, { bad: true });
-                      else endScratch();
-                    }),
+                  onclick: () => void openProject(p.path).then((ok) => ok && endScratch()),
                 },
                 h("i", { html: icons.folder }),
                 h("span", { class: "name" }, p.name),
@@ -134,7 +129,7 @@ export function createHome(): HTMLElement {
     menu(lead, [
       { label: "Start from scratch", detail: `A new Next.js app in ${state.settings.projectsFolder.replace(/^\/(Users|home)\/[^/]+/, "~")}`, icon: icons.box, checked: true },
       { sep: true },
-      ...state.projects.slice(0, 6).map((p) => ({ label: p.name, icon: icons.folder, run: () => void app.openProject(p.path).then(() => endScratch()) })),
+      ...state.projects.slice(0, 6).map((p) => ({ label: p.name, icon: icons.folder, run: () => void openProject(p.path).then((ok) => ok && endScratch()) })),
       ...(state.projects.length ? [{ sep: true }] : []),
       { label: "Open a folder…", icon: icons.folderPlus, run: () => void pickProject() },
     ], { above: true, cls: "wide" });

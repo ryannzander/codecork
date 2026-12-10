@@ -9,10 +9,11 @@ import * as http from "node:http";
 import type { AddressInfo } from "node:net";
 import * as path from "node:path";
 import { WebSocketServer, type WebSocket } from "ws";
+import { APP_COOKIE } from "../core/net";
 import type { Boot, ToHost, ToShell } from "../shell/protocol";
 import type { App } from "./app";
 
-const COOKIE = "codecork";
+const COOKIE = APP_COOKIE;
 /** U+2028 and U+2029 end a line in script source but not in JSON. */
 const LINE_SEPARATORS = new RegExp(`[${String.fromCharCode(0x2028)}${String.fromCharCode(0x2029)}]`, "g");
 const TYPES: Record<string, string> = {
@@ -120,8 +121,11 @@ export class Server {
     // The Host check stops a web page from reaching this server through a DNS name it controls.
     const host = (req.headers.host ?? "").toLowerCase();
     if (host !== `127.0.0.1:${this.port}` && host !== `localhost:${this.port}`) return false;
-    const cookie = /(?:^|;\s*)codecork=([\w-]+)/.exec(req.headers.cookie ?? "")?.[1];
-    return this.matches(cookie);
+    // Any of them may be the right one: a page on another port of this host can plant a second cookie of the same name.
+    return (req.headers.cookie ?? "")
+      .split(";")
+      .map((c) => c.trim().split("="))
+      .some(([name, ...value]) => name === COOKIE && this.matches(value.join("=")));
   }
 
   private sameOrigin(req: http.IncomingMessage): boolean {
@@ -192,7 +196,9 @@ ${this.preloads()}<style>${css ? css.body.toString("utf8") : ""}</style>
       "content-type": "text/html; charset=utf-8",
       "cache-control": "no-store",
       "content-security-policy":
-        "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http://127.0.0.1:* http://localhost:*; media-src 'self' blob:; frame-src http://127.0.0.1:* http://localhost:*; connect-src 'self' ws://127.0.0.1:* ws://localhost:* https://huggingface.co https://*.huggingface.co https://*.hf.co https://cdn.jsdelivr.net; worker-src 'self' blob:; font-src 'self' data:",
+        "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http://127.0.0.1:* http://localhost:*; media-src 'self' blob:; frame-src http://127.0.0.1:* http://localhost:*; connect-src 'self' ws://127.0.0.1:* ws://localhost:* https://huggingface.co https://*.huggingface.co https://*.hf.co https://cdn.jsdelivr.net; worker-src 'self' blob:; font-src 'self' data:; frame-ancestors 'none'",
+      // No page may put the window inside a frame and steer clicks onto it.
+      "x-frame-options": "DENY",
       "x-content-type-options": "nosniff",
     });
     res.end(html);
