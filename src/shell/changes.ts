@@ -244,7 +244,22 @@ async function fetchRemote(): Promise<void> {
 
 const canPr = (): boolean => !!status?.repo && !!status.github && !!status.branch && !!status.head && !!status.remote && status.branch !== (status.defaultBranch ?? "main");
 
+/**
+ * Where the pull request part of the app plugs in: a row of its own under the commit box (the branch's pull
+ * request), what "Create pull request" does, and whether the branch already has one.
+ */
+export const changesSlots: { row?: () => HTMLElement; createPr?: () => void; hasPr?: () => boolean } = {};
+
+/** Draws the view again after something outside it changed (what the slots above answer). */
+export function redrawChanges(): void {
+  updated.emit();
+}
+
 async function pullRequest(): Promise<void> {
+  if (changesSlots.createPr) {
+    changesSlots.createPr();
+    return;
+  }
   const r = await attempt("sync", "Preparing…", () => git.pullRequest());
   if (!r) return;
   const { url } = r.value;
@@ -540,6 +555,8 @@ function create(): View {
   const prBtn = h("button", { type: "button", class: "ch-pr", onclick: () => void pullRequest() });
   const scroll = h("div", { class: "ch-scroll" });
   const el = h("div", { class: "changes" }, head, banner, box, prBtn, scroll);
+  const prRow = changesSlots.row?.();
+  if (prRow) prBtn.after(prRow);
 
   let logOpen = saved("changes.log", true);
   let drawn = "";
@@ -704,9 +721,10 @@ function create(): View {
     draftBtn.setAttribute("aria-label", draftBtn.title);
 
     const preparing = busy.get("sync");
-    prBtn.hidden = !canPr();
+    prBtn.hidden = !canPr() || !!changesSlots.hasPr?.();
     prBtn.disabled = !!preparing;
-    prBtn.replaceChildren(h("i", { html: icons.pullRequest }), h("span", {}, "Create pull request"), h("i", { class: "ch-out", html: icons.external }));
+    prBtn.replaceChildren(h("i", { html: icons.pullRequest }), h("span", {}, "Create pull request"));
+    if (!changesSlots.createPr) prBtn.append(h("i", { class: "ch-out", html: icons.external }));
     prBtn.title = `Open a pull request for ${s.branch} into ${s.defaultBranch ?? "main"} on GitHub${!s.upstream || s.ahead ? " (pushes the branch first)" : ""}`;
   }
 

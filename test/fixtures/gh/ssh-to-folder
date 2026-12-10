@@ -1,0 +1,20 @@
+#!/usr/bin/env node
+/**
+ * Stands in for `ssh` when git talks to a remote in tests, so a project whose
+ * remote is a real-looking GitHub address (git@github.com:acme/widgets.git)
+ * pushes to and fetches from a bare repository on disk and nothing reaches the
+ * network. A test sets it as the repository's `core.sshCommand`, with the bare
+ * repository's folder as the first argument; git adds the host and the command
+ * it wants run there.
+ */
+const { spawnSync } = require("node:child_process");
+
+const [bare, ...rest] = process.argv.slice(2);
+const wanted = rest[rest.length - 1] ?? "";
+const m = /^git[- ](upload-pack|receive-pack|upload-archive) /.exec(wanted);
+if (!bare || !m) {
+  process.stderr.write(`fake ssh: only git's own commands are served here, not "${wanted}"\n`);
+  process.exit(255);
+}
+const ran = spawnSync("git", [m[1], bare], { stdio: "inherit" });
+process.exit(ran.status ?? 1);

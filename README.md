@@ -60,6 +60,23 @@ xattr -cr /Applications/CodeCork.app
 | **Cloud** | Hand a task to Claude Code in the cloud, keep a list of what you started in the sidebar, open one in the browser, or pull it back into a local chat |
 | **Updates** | The app checks GitHub for a newer release and installs it when you say so |
 
+## Pull requests
+
+The everyday pull request loop happens inside CodeCork, for projects whose remote is on GitHub (github.com or a GitHub Enterprise host). It talks to GitHub through the GitHub CLI, so install `gh` and sign in once with `gh auth login`; when something is missing the sidebar says what to do in one line.
+
+- **See them.** The Pull requests view in the sidebar (Mod+Shift+R) lists the open ones as Mine, To review and All, each with its author, branch, checks and review state. Type to filter; the arrow keys and Enter work throughout.
+- **Read one.** A pull request opens in a tab: the description, the conversation with review threads shown on the code they are about, the commits, the checks with the end of a failing job's log, and the changed files with their threads on the lines. "Whole file" opens the before and after in the comparison viewer.
+- **Open one.** "Create pull request" in the Changes view starts from the branch's commits, or from the repository's pull request template, and Claude can write the title and description. Pick the branch to merge into, open it as a draft if you like; the branch is pushed first when it needs to be.
+- **Act.** Comment, reply, comment on a line, resolve a thread, approve or request changes, mark ready or back to draft, merge (after choosing how), close, reopen, check the branch out, and run failed checks again. When GitHub refuses, for example because of branch protection, its own words are shown.
+- **Hand it to the agent.** "Fix failing checks" and "Address review comments" start a chat with the logs or the comments attached. "Review with Claude" drafts a review for you to edit; nothing is posted until you submit it.
+- **Stay in the picture.** The Changes view shows the current branch's pull request with a dot for its checks. It refreshes on its own, slowly, and only while it is on screen.
+
+What other people wrote on GitHub is treated as untrusted text. It is shown as text, never run as markup, and when it is handed to the agent it goes in as quoted data with a warning not to follow instructions inside it.
+
+Limits: the list shows open pull requests only, up to 300. Marking a pull request ready or draft, and seeing or changing which threads are resolved, need GitHub's GraphQL API; where the signed-in token is refused there, CodeCork says so and the rest keeps working. Review requests made to a team are not counted as yours.
+
+The tests never reach GitHub: a stand-in for `gh` (`test/fixtures/bin/gh`) answers from a pretend repository and records what was asked of it.
+
 ## Windows, tabs and keys
 
 Everything is a tab: chats, the preview, files, diffs, terminals. Drag a tab onto another tab strip to move it, or onto any edge of a pane to split there. Drag the line between two panes to resize. Double-click a tab strip to fill the window, middle-click a tab to close it.
@@ -84,6 +101,7 @@ Everything is a tab: chats, the preview, files, diffs, terminals. Drag a tab ont
 | Preview / code / terminal | Mod+Shift+V / Mod+E / Mod+J |
 | New terminal | Mod+Shift+J |
 | Changes | Mod+Shift+G |
+| Pull requests | Mod+Shift+R |
 | Sidebar | Mod+B |
 | Settings | Mod+, |
 | Allow / deny what the agent is asking | Mod+Shift+Y / Mod+Shift+U |

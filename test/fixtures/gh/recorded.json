@@ -1,0 +1,169 @@
+{
+ "_about": "Answers recorded from the real GitHub REST API with `gh api` (read-only) on 2026-12-10, with the owner, repository and ids renamed. The fake gh's data takes its shapes from these.",
+ "user": {
+  "login": "acme",
+  "id": 1001,
+  "node_id": "U_fake",
+  "type": "User",
+  "site_admin": false,
+  "name": "Acme Person"
+ },
+ "repo": {
+  "id": 2002,
+  "node_id": "R_fake",
+  "name": "widgets",
+  "full_name": "acme/widgets",
+  "private": false,
+  "html_url": "https://github.com/acme/widgets",
+  "fork": false,
+  "default_branch": "main",
+  "visibility": "public",
+  "permissions": {
+   "admin": true,
+   "maintain": true,
+   "push": true,
+   "triage": true,
+   "pull": true
+  },
+  "allow_squash_merge": true,
+  "allow_merge_commit": true,
+  "allow_rebase_merge": true,
+  "allow_auto_merge": false,
+  "delete_branch_on_merge": false,
+  "allow_update_branch": false,
+  "has_issues": true,
+  "archived": false,
+  "owner": {
+   "login": "acme",
+   "id": 1001,
+   "type": "User"
+  }
+ },
+ "checkRuns": {
+  "failure": {
+   "id": 148964791224,
+   "name": "macOS",
+   "node_id": "CR_fake",
+   "head_sha": "937f933f34faeaea60a72b5d1f5688db52f9a6c4",
+   "external_id": "ac492f09-69e8-5a67-9dc4-861856e47b51",
+   "url": "https://api.github.com/repos/acme/widgets/check-runs/148964791224",
+   "html_url": "https://github.com/acme/widgets/actions/runs/48491964941/job/148964791224",
+   "details_url": "https://github.com/acme/widgets/actions/runs/48491964941/job/148964791224",
+   "status": "completed",
+   "conclusion": "failure",
+   "started_at": "2026-12-10T07:00:28Z",
+   "completed_at": "2026-12-10T07:02:55Z",
+   "output": {
+    "title": null,
+    "summary": null,
+    "text": null,
+    "annotations_count": 10,
+    "annotations_url": "https://api.github.com/repos/acme/widgets/check-runs/148964791224/annotations"
+   },
+   "check_suite": {
+    "id": 131087485094
+   },
+   "app": {
+    "id": 15368,
+    "slug": "github-actions",
+    "name": "GitHub Actions"
+   },
+   "pull_requests": []
+  },
+  "success": {
+   "id": 148964791342,
+   "name": "Linux",
+   "node_id": "CR_fake",
+   "head_sha": "937f933f34faeaea60a72b5d1f5688db52f9a6c4",
+   "external_id": "20b357b2-95b2-5ff5-a3b8-9ac975c4cecf",
+   "url": "https://api.github.com/repos/acme/widgets/check-runs/148964791342",
+   "html_url": "https://github.com/acme/widgets/actions/runs/48491964941/job/148964791342",
+   "details_url": "https://github.com/acme/widgets/actions/runs/48491964941/job/148964791342",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-10T07:00:28Z",
+   "completed_at": "2026-12-10T07:02:30Z",
+   "output": {
+    "title": null,
+    "summary": null,
+    "text": null,
+    "annotations_count": 1,
+    "annotations_url": "https://api.github.com/repos/acme/widgets/check-runs/148964791342/annotations"
+   },
+   "check_suite": {
+    "id": 131087485094
+   },
+   "app": {
+    "id": 15368,
+    "slug": "github-actions",
+    "name": "GitHub Actions"
+   },
+   "pull_requests": []
+  },
+  "skipped": {
+   "id": 148966778432,
+   "name": "Draft release",
+   "node_id": "CR_fake",
+   "head_sha": "937f933f34faeaea60a72b5d1f5688db52f9a6c4",
+   "external_id": "f77af714-4fc6-5523-b5fb-6c5fd4bc51c9",
+   "url": "https://api.github.com/repos/acme/widgets/check-runs/148966778432",
+   "html_url": "https://github.com/acme/widgets/actions/runs/48491964941/job/148966778432",
+   "details_url": "https://github.com/acme/widgets/actions/runs/48491964941/job/148966778432",
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-12-10T07:04:35Z",
+   "completed_at": "2026-12-10T07:04:35Z",
+   "output": {
+    "title": null,
+    "summary": null,
+    "text": null,
+    "annotations_count": 0,
+    "annotations_url": "https://api.github.com/repos/acme/widgets/check-runs/148966778432/annotations"
+   },
+   "check_suite": {
+    "id": 131087485094
+   },
+   "app": {
+    "id": 15368,
+    "slug": "github-actions",
+    "name": "GitHub Actions"
+   },
+   "pull_requests": []
+  }
+ },
+ "checkRunStates": [
+  "Draft release: completed/skipped",
+  "Linux: completed/success",
+  "Interface tests: completed/success",
+  "macOS: completed/failure",
+  "Windows: completed/success"
+ ],
+ "status": {
+  "state": "pending",
+  "statuses": [],
+  "sha": "937f933f34faeaea60a72b5d1f5688db52f9a6c4",
+  "total_count": 0
+ },
+ "branch": {
+  "name": "main",
+  "commit": {
+   "sha": "db7f73acf4f299a3a2c034e6c1bded545eefe9cc",
+   "url": "https://api.github.com/repos/acme/widgets/commits/db7f73acf4f299a3a2c034e6c1bded545eefe9cc"
+  },
+  "protected": false
+ },
+ "notFound": {
+  "status": 404,
+  "body": {
+   "message": "Not Found",
+   "documentation_url": "https://docs.github.com/rest/pulls/pulls#get-a-pull-request",
+   "status": "404"
+  },
+  "stderr": "gh: Not Found (HTTP 404)",
+  "exit": 1
+ },
+ "graphqlRefused": {
+  "status": 403,
+  "note": "What the machine this was recorded on answers to `gh api graphql`: HTTP 403 and a message. The service has to carry on without it."
+ }
+}
