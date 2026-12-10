@@ -107,10 +107,13 @@ export class ClaudeProcess extends EventEmitter<Events> {
     }
     // npm installs `claude.cmd` on Windows, which only a shell can launch. Every
     // argument here is a plain token or a file path, so shell quoting is safe.
-    this.child = spawn(opts.command ?? "claude", args, {
+    const win = process.platform === "win32";
+    const command = opts.command ?? "claude";
+    // Under a shell a path with a space in it ("C:\Users\Jo Smith\...") needs its own quotes.
+    this.child = spawn(win && /\s/.test(command) && !command.startsWith('"') ? `"${command}"` : command, args, {
       cwd: opts.cwd,
       env,
-      shell: process.platform === "win32",
+      shell: win,
       windowsHide: true,
       stdio: ["pipe", "pipe", "pipe"],
     });

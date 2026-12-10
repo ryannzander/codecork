@@ -31,7 +31,9 @@ ChildProcess.prototype.kill = function (this: ChildProcess, signal?: NodeJS.Sign
   return realKill.call(this, signal);
 };
 
-export const FAKE = path.resolve(__dirname, "fake-claude");
+/** The stand-in CLI. Windows can only start it through its .cmd shim, as it does the npm-installed real one. */
+export const FAKE = path.resolve(__dirname, process.platform === "win32" ? "fake-claude.cmd" : "fake-claude");
+export const WINDOWS = process.platform === "win32";
 export const BIN = path.resolve(__dirname, "bin");
 
 const made: string[] = [];

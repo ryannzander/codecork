@@ -11,6 +11,8 @@ import { applySpan, lineOf, type Span } from "../core/edits";
 export type EditorEmit = (name: string, data: unknown) => void;
 
 function within(root: string, full: string): boolean {
+  // Windows compares paths with leading slashes trimmed, so a network path spelled like the project folder would pass for it.
+  if (path.parse(root).root.toLowerCase() !== path.parse(full).root.toLowerCase()) return false;
   const rel = path.relative(root, full);
   // A name may begin with two dots ("..notes"); only ".." as a whole step leads out.
   return rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);

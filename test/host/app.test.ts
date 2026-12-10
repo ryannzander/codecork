@@ -33,13 +33,13 @@ describe("on the home screen", () => {
     const state = host.state();
     expect(state).toMatchObject({
       version: "0.0.0-test",
-      platform: "linux",
+      platform: process.platform === "darwin" ? "mac" : process.platform === "win32" ? "win" : "linux",
       desktop: false,
       project: null,
       projects: [],
       chats: [],
       preview: { origin: "", state: "off", stamped: null },
-      modifier: "Alt",
+      modifier: process.platform === "darwin" ? "⌥" : "Alt",
       queues: {},
       rules: [],
     });

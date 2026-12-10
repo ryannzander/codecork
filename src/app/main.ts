@@ -18,6 +18,9 @@ declare const __VERSION__: string;
 /** How long the host gets to stop dev servers and agents before the app leaves anyway. */
 const STOP_TIMEOUT_MS = 8000;
 
+// Lets the speech recogniser use more than one thread when it runs without a graphics card.
+app.commandLine.appendSwitch("enable-features", "SharedArrayBuffer");
+
 // A development run keeps its own data and its own instance lock, so it can sit next to the installed app.
 if (!app.isPackaged && !app.commandLine.hasSwitch("user-data-dir")) app.setPath("userData", `${app.getPath("userData")}-dev`);
 
@@ -161,6 +164,8 @@ async function start(): Promise<void> {
     stampDir,
     version: typeof __VERSION__ === "string" ? __VERSION__ : app.getVersion(),
     desktop: true,
+    // The same address every launch, so what the window keeps in browser storage (the speech model) is still there next time.
+    preferPort: app.isPackaged ? 48137 : 48138,
     open: pendingOpen,
     log,
     platform: {

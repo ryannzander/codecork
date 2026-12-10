@@ -2,6 +2,7 @@
  * The loop: an overlay message comes in, Claude decides the edit, the editor
  * port applies it, the overlay hears how it went. No VS Code imports here.
  */
+import * as fs from "node:fs";
 import * as path from "node:path";
 import type { AskBlock, AskState, CircleRef, TodoBlock, ToolBlock, TurnState } from "./chat";
 import { ClaudePool, type Kind } from "./claude/pool";
@@ -846,12 +847,29 @@ export class TaskManager {
   /** Project-relative, forward-slashed path, or null when it escapes the root. */
   private resolve(file: string): string | null {
     const root = this.host.editor.root;
-    const abs = path.resolve(root, file);
-    const rel = path.relative(root, abs);
-    // A name may begin with two dots ("..notes"); only ".." as a whole step leads out.
-    if (!rel || rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return null;
-    return rel.split(path.sep).join("/");
+    const from = (base: string): string | null => {
+      const abs = path.resolve(base, file);
+      if (path.parse(base).root.toLowerCase() !== path.parse(abs).root.toLowerCase()) return null;
+      const rel = path.relative(base, abs);
+      // A name may begin with two dots ("..notes"); only ".." as a whole step leads out.
+      if (!rel || rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return null;
+      return rel.split(path.sep).join("/");
+    };
+    const direct = from(root);
+    if (direct !== null || !path.isAbsolute(file)) return direct;
+    // The CLI names files by where they really are; the project may have been opened through a link (macOS: /tmp, /var).
+    if (this.realRoot?.root !== root) {
+      let real = root;
+      try {
+        real = fs.realpathSync(root);
+      } catch {
+        // The folder is gone; nothing in it can be named.
+      }
+      this.realRoot = { root, real };
+    }
+    return this.realRoot.real === root ? null : from(this.realRoot.real);
   }
+  private realRoot?: { root: string; real: string };
 
   // ---- undo -----------------------------------------------------------------
 

@@ -11,7 +11,7 @@ import { FsEditor } from "../../src/core/fsEditor";
 import { isEmptyDir, scaffold, slug, uniqueDir } from "../../src/core/scaffold";
 import { TaskManager, type Journal } from "../../src/core/tasks";
 
-const FAKE = path.resolve(__dirname, "../fixtures/fake-claude");
+const FAKE = path.resolve(__dirname, process.platform === "win32" ? "../fixtures/fake-claude.cmd" : "../fixtures/fake-claude");
 const PAGE = `export default function Home() {
   return (
     <main className="p-6">

@@ -21,7 +21,7 @@ const PAGE = `export default function Home() {
 }
 `;
 
-const FAKE = path.resolve(__dirname, "../fixtures/fake-claude");
+const FAKE = path.resolve(__dirname, process.platform === "win32" ? "../fixtures/fake-claude.cmd" : "../fixtures/fake-claude");
 
 let root: string;
 let editor: FsEditor;

@@ -115,7 +115,7 @@ export function openSettings(): void {
     ),
     section(
       "Dictation",
-      row("Speech model", "Runs on this computer; nothing is sent anywhere. Larger is more accurate and slower.", select("voiceModel", [["tiny", "Tiny (fastest, 40 MB)"], ["base", "Base (75 MB)"], ["small", "Small (most accurate, 250 MB)"]])),
+      row("Speech model", "Downloaded once, the first time you dictate, then runs on this computer: your voice is never sent anywhere. Larger is more accurate and slower.", select("voiceModel", [["tiny", "Tiny (fastest, smallest download)"], ["base", "Base"], ["small", "Small (most accurate, largest download)"]])),
     ),
     section(
       "Notifications",

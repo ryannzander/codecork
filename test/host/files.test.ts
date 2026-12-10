@@ -276,7 +276,8 @@ describe("the files service", () => {
 
     await expect(host.files("read", "src")).rejects.toThrow("src is a folder, not a file");
     await expect(host.files("read", "nope.txt")).rejects.toThrow("nope.txt is not there any more");
-    await expect(host.files("read", "notes.md/x")).rejects.toThrow(/file, not a folder/);
+    // Windows reports a path through a file as simply missing.
+    await expect(host.files("read", "notes.md/x")).rejects.toThrow(process.platform === "win32" ? /file, not a folder|not there any more/ : /file, not a folder/);
     await expect(host.files("read")).rejects.toThrow("No file given");
     await expect(host.files("read", { file: "x" })).rejects.toThrow("No file given");
   });
@@ -312,7 +313,8 @@ describe("the files service", () => {
     expect(first).toEqual({ mtime: fs.statSync(path.join(root, "made/deep/x.txt")).mtimeMs });
     fs.writeFileSync(path.join(root, "run.sh"), "#!/bin/sh\n", { mode: 0o755 });
     await host.files("write", "run.sh", "#!/bin/sh\necho hi\n");
-    expect(fs.statSync(path.join(root, "run.sh")).mode & 0o777).toBe(0o755);
+    // Windows has no executable bit to keep.
+    if (process.platform !== "win32") expect(fs.statSync(path.join(root, "run.sh")).mode & 0o777).toBe(0o755);
     expect(fs.readdirSync(root).filter((n) => n.endsWith(".tmp"))).toEqual([]);
     expect(fs.readdirSync(path.join(root, "made/deep"))).toEqual(["x.txt"]);
     await host.files("write", "made/deep/x.txt", "");
@@ -408,7 +410,8 @@ describe("the files service", () => {
     await expect(host.files("create", "./")).rejects.toThrow("Give it a name");
     await expect(host.files("create", "a\tb.txt")).rejects.toThrow("control characters");
     await expect(host.files("create", "a\nb.txt")).rejects.toThrow("control characters");
-    await expect(host.files("create", "a\\b.txt")).rejects.toThrow("backslash");
+    // On Windows a backslash is a folder separator like any other.
+    if (process.platform !== "win32") await expect(host.files("create", "a\\b.txt")).rejects.toThrow("backslash");
     await expect(host.files("create", `${"n".repeat(256)}.txt`)).rejects.toThrow("too long");
     await expect(host.files("create", "notes.md/child.txt")).rejects.toThrow(/file, not a folder|already exists/);
     await expect(host.files("create", 42)).rejects.toThrow("No file given");

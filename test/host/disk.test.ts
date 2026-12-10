@@ -424,10 +424,10 @@ describe("Store", () => {
     store.touch("/p/one");
     store.touch("/p/two");
     store.touch("/p/one/");
-    expect(store.recents().map((p) => p.path)).toEqual(["/p/one", "/p/two"]);
+    expect(store.recents().map((p) => p.path)).toEqual([path.resolve("/p/one"), path.resolve("/p/two")]);
     for (let n = 0; n < 45; n++) store.touch(`/p/n${n}`);
     expect(store.recents()).toHaveLength(40);
-    expect(store.recents()[0]!.path).toBe("/p/n44");
+    expect(store.recents()[0]!.path).toBe(path.resolve("/p/n44"));
     expect(store.project("/p/one")).toBeUndefined();
   });
 

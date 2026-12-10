@@ -29,9 +29,17 @@ const TYPES: Record<string, string> = {
   ".bin": "application/octet-stream",
 };
 
+/** Static files above this size are read from disk each time instead of being kept in memory. */
+const BIG = 1024 * 1024;
+
 export interface ServerOptions {
   /** 0 picks a free port. */
   port?: number;
+  /**
+   * A port to use when it is free, falling back to any free one. The page's address is what the browser files its
+   * storage under (the downloaded speech model, for one), so the desktop app asks for the same one every launch.
+   */
+  preferPort?: number;
   /** Fixed token, for tests. A random one is made otherwise. */
   token?: string;
 }
@@ -71,14 +79,25 @@ export class Server {
     return `${this.origin}/?t=${this.token}`;
   }
 
-  listen(): Promise<number> {
-    return new Promise((resolve, reject) => {
-      this.http.once("error", reject);
-      this.http.listen(this.opts.port ?? 0, "127.0.0.1", () => {
-        this.port = (this.http.address() as AddressInfo).port;
-        resolve(this.port);
+  async listen(): Promise<number> {
+    const attempt = (port: number): Promise<number> =>
+      new Promise((resolve, reject) => {
+        const failed = (err: Error): void => reject(err);
+        this.http.once("error", failed);
+        this.http.listen(port, "127.0.0.1", () => {
+          this.http.off("error", failed);
+          this.port = (this.http.address() as AddressInfo).port;
+          resolve(this.port);
+        });
       });
-    });
+    if (this.opts.port === undefined && this.opts.preferPort) {
+      try {
+        return await attempt(this.opts.preferPort);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "EADDRINUSE" && (err as NodeJS.ErrnoException).code !== "EACCES") throw err;
+      }
+    }
+    return attempt(this.opts.port ?? 0);
   }
 
   async close(): Promise<void> {
@@ -196,7 +215,8 @@ ${this.preloads()}<style>${css ? css.body.toString("utf8") : ""}</style>
     try {
       const entry = { body: fs.readFileSync(full), type: TYPES[path.extname(full)] ?? "application/octet-stream" };
       // Development builds are rewritten under a running server; only cache what cannot change.
-      if (process.env.CODECORK_DEV !== "1") this.cache.set(rel, entry);
+      // Nor anything large (the speech runtime is 27 MB and wanted once in a blue moon).
+      if (process.env.CODECORK_DEV !== "1" && entry.body.length <= BIG) this.cache.set(rel, entry);
       return entry;
     } catch {
       return null;

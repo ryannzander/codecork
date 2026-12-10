@@ -13,6 +13,8 @@ import { cloudService, parseCreated, parseRemote, plainText, Screen, type CloudA
 import { projectKey, Store } from "../../src/host/store";
 import { alive, sleep, tmp, waitFor } from "../fixtures/harness";
 
+// On Windows the service insists on a real claude.exe, which a script cannot stand in for: those suites are skipped there.
+const WINDOWS = process.platform === "win32";
 const FAKE_CLOUD = path.resolve(__dirname, "../fixtures/cloud/fake-claude");
 
 interface LogLine {
@@ -194,7 +196,7 @@ describe("reading what the CLI prints", () => {
   });
 });
 
-describe("status", () => {
+describe.skipIf(WINDOWS)("status", () => {
   it("is ready when the CLI is signed in and the branch is on GitHub", async () => {
     const r = make();
     const s = await r.api.status();
@@ -306,7 +308,7 @@ describe("status", () => {
   });
 });
 
-describe("start", () => {
+describe.skipIf(WINDOWS)("start", () => {
   it("creates a session from a terminal and remembers it", async () => {
     process.env.ANTHROPIC_API_KEY = "sk-ant-not-for-the-cli";
     const r = make();
@@ -518,7 +520,7 @@ describe("start", () => {
   });
 });
 
-describe("the list", () => {
+describe.skipIf(WINDOWS)("the list", () => {
   it("survives a restart", async () => {
     const root = makeRepo();
     const first = make({ root });
@@ -592,7 +594,7 @@ describe("the list", () => {
   });
 });
 
-describe("follow-ups", () => {
+describe.skipIf(WINDOWS)("follow-ups", () => {
   it("queues a message into the session, sent on stdin", async () => {
     const r = make();
     const s = ok(await r.api.start({ prompt: "Work" }));
@@ -625,7 +627,7 @@ describe("follow-ups", () => {
   });
 });
 
-describe("teleport", () => {
+describe.skipIf(WINDOWS)("teleport", () => {
   it("brings the session into a chat that resumes the local copy", async () => {
     const r = make();
     const s = ok(await r.api.start({ prompt: "Build the sign-in form" }));
@@ -693,7 +695,7 @@ describe("teleport", () => {
   });
 });
 
-describe("shutting down", () => {
+describe.skipIf(WINDOWS)("shutting down", () => {
   it("stops a CLI that is still starting a session", async () => {
     const r = make();
     const pending = r.api.start({ prompt: "Never finishes FAKE:hang" });

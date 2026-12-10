@@ -877,7 +877,8 @@ describe("paths that try to leave the project", () => {
     expect(read(top, "elsewhere/precious.txt")).toBe("keep me\n");
   });
 
-  it("treats names that look like flags or patterns as plain file names", async () => {
+  // Windows does not allow * or : in a file name.
+  it.skipIf(process.platform === "win32")("treats names that look like flags or patterns as plain file names", async () => {
     const root = repo({ "other.txt": "o\n" });
     identify(root);
     const odd = ["--force", "-n", "-A", "*.txt", ":(top)a.txt", "--", "-rf .git"];

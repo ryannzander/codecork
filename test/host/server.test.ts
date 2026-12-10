@@ -154,7 +154,7 @@ describe("what the server serves", () => {
     expect(res.headers["cache-control"]).toBe("no-store");
     expect(res.headers["x-content-type-options"]).toBe("nosniff");
     expect(res.headers["content-security-policy"]).toContain("default-src 'self'");
-    expect(res.body).toContain('<html lang="en" data-theme="dark" data-platform="linux">');
+    expect(res.body).toContain(`<html lang="en" data-theme="dark" data-platform="${process.platform === "darwin" ? "mac" : process.platform === "win32" ? "win" : "linux"}">`);
     expect(res.body).toContain("<style>body { margin: 0 }\n</style>");
     expect(res.body).toContain('<link rel="modulepreload" href="/shell/main.js">');
     expect(res.body).toMatch(/<script type="module" src="\/shell\/main\.js"[^>]*><\/script>/);

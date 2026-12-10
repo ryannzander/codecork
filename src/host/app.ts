@@ -775,19 +775,33 @@ export class App {
         }
         const target = typeof editor === "string" && Object.prototype.hasOwnProperty.call(known, editor) ? known[editor]! : null;
         if (!target) return { error: "Unknown editor" };
-        const run = (cmd: string, args: string[]): Promise<boolean> =>
+        const win = process.platform === "win32";
+        /** `byExit`: the launcher always starts (a shell, or macOS `open`), so only its exit code says whether the editor did. */
+        const run = (cmd: string, args: string[], byExit: boolean): Promise<boolean> =>
           new Promise((resolve) => {
-            // Windows installs these as .cmd shims, which only a shell can start.
-            const child = spawn(cmd, args, { stdio: "ignore", detached: true, shell: process.platform === "win32" });
+            // Windows installs these as .cmd shims, which only a shell can start; under a shell a path needs its own quotes.
+            const child = spawn(cmd, win ? args.map((a) => `"${a.replace(/"/g, "")}"`) : args, { stdio: "ignore", detached: !win, shell: win, windowsHide: true });
             child.once("error", () => resolve(false));
-            child.once("spawn", () => {
+            if (!byExit) {
+              child.once("spawn", () => {
+                child.unref();
+                resolve(true);
+              });
+              return;
+            }
+            // An editor that stays in the foreground never exits: after a moment, take that as started.
+            const started = setTimeout(() => {
               child.unref();
               resolve(true);
+            }, 2500);
+            child.once("exit", (code) => {
+              clearTimeout(started);
+              resolve(code === 0);
             });
           });
-        if (await run(target.bin, [dir])) return { ok: true as const };
+        if (await run(target.bin, [dir], win)) return { ok: true as const };
         // On a Mac the command-line helper is often not installed even though the app is.
-        if (process.platform === "darwin" && (await run("open", ["-a", target.mac, dir]))) return { ok: true as const };
+        if (process.platform === "darwin" && (await run("open", ["-a", target.mac, dir], true))) return { ok: true as const };
         return { error: `Could not start ${target.name}. Is it installed?` };
       },
       reveal: (file) => {
