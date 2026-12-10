@@ -53,7 +53,11 @@ xattr -cr /Applications/CodeCork.app
 | **Context ring** | How full the context window is, with a breakdown of the last reply and the running cost |
 | **Plan** | The agent's checklist, updated as it works |
 | **Code** | A real editor with syntax colours, search and autosave; the agent's edits flash where they land |
-| **Changes** | Git status, diffs, stage, commit (with a drafted message), branches, push, pull, and a link to open a pull request |
+| **Changes** | Git status, diffs, stage, commit (with a drafted message), branches, push and pull |
+| **Pull requests** | Create, review, comment on and merge GitHub pull requests without leaving the app (see [Pull requests](#pull-requests)) |
+| **Worktrees** | Run chats side by side, each on its own branch in its own folder (see [Worktrees](#worktrees)) |
+| **Scheduled tasks** | A prompt that runs by itself at a time you set (see [Scheduled tasks](#scheduled-tasks)) |
+| **Skills and memory** | The project's and your own commands, skills, plugins, helpers and `CLAUDE.md`, as Claude Code itself loads them |
 | **Terminal** | Real shells in tabs, in the project folder; they survive a window reload |
 | **Dev server log** | What the dev server printed, and a button to restart it |
 | **Voice** | Dictate into the message box. Speech is recognised on your computer and never sent anywhere; the first use downloads the speech model |
@@ -257,6 +261,9 @@ npm run test:app
 - **Most stacks were matched against small sample folders, not run.** Run for real, on Linux: npm, pnpm, yarn and bun scripts, Go, Cargo, plain PHP, a `Procfile`, a `Makefile`, a plain folder, and the dev servers of Vite (React, Vue, Svelte, Preact, Solid), Astro and Angular. Everything else on the list was only recognised from its marker files. On macOS and Windows, starting a command (a `.cmd` tool included), finding the port it opens, stopping everything it started, and the built-in file server are run by the tests on CI with small stand-in programs; nobody has started a real framework's dev server there by hand.
 - **The first look is about the command line.** If an approved `npm run dev` later runs something else because the script behind it changed, CodeCork does not ask again.
 - **Text you have typed in the editor but not yet saved** (about half a second with autosave on) is not visible to the agent.
+- **Pull requests have only been written to a stand-in for GitHub.** Reading works through your own `gh`; creating, commenting, reviewing and merging were tested against a scripted `gh`, never a real repository.
+- **Motion was judged frame by frame in a headless browser, without a real graphics card.** Nobody has watched it in the packaged app on macOS or Windows. The views added alongside it (cloud, pull requests, scheduled tasks, worktrees) use the shared menus, dialogs and buttons, but their own lists do not animate yet.
+- **Worktrees and scheduled tasks on macOS and Windows** pass their tests on CI; keeping the app in the tray, starting at login and removing a worktree an agent was working in have not been tried by hand there.
 - **Skills, plugins and MCP servers are shown, not managed.** Adding, removing or signing in to one is done with Claude Code itself. Before a chat's first message the list of skills and plugins is partial; Claude Code only gives the full one with a first turn.
 - **A helper that keeps working in the background** after its turn ended shows its state and what it handed back, but not each step it takes in between.
 
