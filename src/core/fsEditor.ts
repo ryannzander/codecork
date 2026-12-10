@@ -70,6 +70,11 @@ export class FsEditor implements EditorPort {
     if (text) this.note(`status ${text}`);
   }
 
+  changed(file: string, line: number, lines: number, created?: boolean): void {
+    this.dirty.delete(file);
+    this.note(`${created ? "created" : "changed"} ${file}:${line} +${lines}`);
+  }
+
   private note(line: string): void {
     this.events.push(line);
     this.log(line);

@@ -5,7 +5,7 @@
  */
 import { fc } from "../fixtures/prop";
 import { describe, expect, it } from "vitest";
-import { applyEvent, newChat, titleFrom, transcript, type AgentItem, type AskBlock, type Chat, type ChatEvent, type Item, type ToolBlock, type TurnState, type Usage } from "../../src/core/chat";
+import { MAX_SUBAGENT_BLOCKS, applyEvent, newChat, titleFrom, transcript, type AgentItem, type AskBlock, type Chat, type ChatEvent, type Item, type MarkBlock, type SubagentBlock, type ToolBlock, type TurnState, type Usage } from "../../src/core/chat";
 import { EFFORTS, PERMISSIONS } from "../../src/core/models";
 import { wellFormedText } from "../fixtures/harness";
 
@@ -25,7 +25,7 @@ const maybe = <T>(arb: fc.Arbitrary<T>): fc.Arbitrary<T | undefined> => fc.optio
 const toolArb: fc.Arbitrary<ToolBlock> = fc.record(
   {
     type: fc.constant("tool" as const),
-    kind: fc.constantFrom("read", "search", "edit", "create", "open", "diff", "setup", "run", "web", "agent"),
+    kind: fc.constantFrom("read", "search", "edit", "create", "open", "diff", "setup", "run", "web", "agent", "skill", "tool"),
     label: anyString(20),
     file: maybe(fc.constantFrom("app/page.tsx", "a.ts")),
     id: maybe(idArb),
@@ -43,6 +43,25 @@ const askArb: fc.Arbitrary<AskBlock> = fc.record(
   { requiredKeys: ["type", "id", "title", "detail", "state"] },
 ) as fc.Arbitrary<AskBlock>;
 
+/** A helper as it starts, or as a stored file might hold it: any state, with or without steps already inside. */
+const helperArb: fc.Arbitrary<SubagentBlock> = fc.record(
+  {
+    type: fc.constant("agent" as const),
+    id: idArb,
+    name: anyString(10),
+    label: anyString(20),
+    state: fc.constantFrom("running", "running", "done", "failed", "stopped"),
+    blocks: fc.array(fc.oneof(toolArb, fc.record({ type: fc.constant("text" as const), text: anyString(10) })), { maxLength: 2 }),
+    doing: maybe(anyString(10)),
+  },
+  { requiredKeys: ["type", "id", "name", "label", "state", "blocks"] },
+) as fc.Arbitrary<SubagentBlock>;
+
+const markArb: fc.Arbitrary<MarkBlock> = fc.record(
+  { type: fc.constant("mark" as const), id: idArb, mark: fc.constantFrom("cleared", "compacting", "compacted", "failed"), detail: maybe(anyString(12)), auto: maybe(fc.boolean()) },
+  { requiredKeys: ["type", "id", "mark"] },
+) as fc.Arbitrary<MarkBlock>;
+
 const usageArb: fc.Arbitrary<Usage> = fc.record({ context: fc.nat(), window: fc.nat(), input: fc.nat(), output: fc.nat(), cacheRead: fc.nat(), cacheWrite: fc.nat(), cost: fc.double({ min: 0, max: 100, noNaN: true }), turns: fc.nat(1000) });
 
 function eventArb(chat: fc.Arbitrary<string> = fc.constant(CHAT)): fc.Arbitrary<ChatEvent> {
@@ -53,6 +72,21 @@ function eventArb(chat: fc.Arbitrary<string> = fc.constant(CHAT)): fc.Arbitrary<
     { weight: 6, arbitrary: fc.record({ type: fc.constant("delta" as const), chat, turn: turnArb, text: anyString(12) }) },
     { weight: 4, arbitrary: fc.record({ type: fc.constant("text" as const), chat, turn: turnArb, text: anyString(24) }) },
     { weight: 4, arbitrary: fc.record({ type: fc.constant("tool" as const), chat, turn: turnArb, block: toolArb }) },
+    // The same, said or done by a helper (which may or may not be there).
+    { weight: 2, arbitrary: fc.record({ type: fc.constant("text" as const), chat, turn: turnArb, text: anyString(24), parent: idArb }) },
+    { weight: 2, arbitrary: fc.record({ type: fc.constant("tool" as const), chat, turn: turnArb, block: toolArb, parent: idArb }) },
+    { weight: 3, arbitrary: fc.record({ type: fc.constant("agent" as const), chat, turn: turnArb, block: helperArb }) },
+    {
+      weight: 3,
+      arbitrary: fc.record({
+        type: fc.constant("agent-patch" as const),
+        chat,
+        turn: turnArb,
+        id: idArb,
+        patch: fc.record({ state: fc.constantFrom("running" as const, "done" as const, "failed" as const, "stopped" as const), doing: anyString(10), ms: fc.nat(), tokens: fc.nat(), tools: fc.nat(99) }, { requiredKeys: [] }),
+      }),
+    },
+    { weight: 2, arbitrary: fc.record({ type: fc.constant("mark" as const), chat, turn: turnArb, block: markArb }) },
     { weight: 3, arbitrary: fc.record({ type: fc.constant("patch" as const), chat, turn: turnArb, id: idArb, patch: fc.record({ running: fc.boolean(), output: anyString(10), error: fc.boolean(), label: anyString(10) }, { requiredKeys: [] }) }) },
     { weight: 2, arbitrary: fc.record({ type: fc.constant("todo" as const), chat, turn: turnArb, items: todo }) },
     { weight: 3, arbitrary: fc.record({ type: fc.constant("ask" as const), chat, turn: turnArb, block: askArb }) },
@@ -94,8 +128,19 @@ function checkShape(chat: Chat): void {
     expect(["running", "done", "failed", "stopped"]).toContain(item.state);
     expect(item.blocks.filter((b) => b.type === "todo").length).toBeLessThanOrEqual(1);
     for (const b of item.blocks) {
-      expect(["text", "tool", "todo", "ask"]).toContain(b.type);
+      expect(["text", "tool", "todo", "ask", "agent", "mark"]).toContain(b.type);
       if (b.type === "text") expect(typeof b.text).toBe("string");
+      if (b.type === "agent") {
+        // A helper holds text and tool rows, never another block of its own kind, and only so many.
+        expect(b.blocks.length).toBeLessThanOrEqual(MAX_SUBAGENT_BLOCKS);
+        for (const n of b.blocks) expect(["text", "tool"]).toContain(n.type);
+        expect(["running", "done", "failed", "stopped"]).toContain(b.state);
+      }
+    }
+    // One block per helper, and one line per mark.
+    for (const type of ["agent", "mark"] as const) {
+      const ids = item.blocks.flatMap((b) => (b.type === type ? [b.id] : []));
+      expect(new Set(ids).size).toBe(ids.length);
     }
     // Only the last block of a turn can still be streaming.
     item.blocks.slice(0, -1).forEach((b) => expect(b.type === "text" && b.streaming).toBeFalsy());
@@ -104,6 +149,12 @@ function checkShape(chat: Chat): void {
         if (b.type === "text") expect(b.streaming).toBeUndefined();
         if (b.type === "tool") expect(b.running).toBeUndefined();
         if (b.type === "ask") expect(b.state).not.toBe("pending");
+        if (b.type === "mark") expect(b.mark).not.toBe("compacting");
+        if (b.type === "agent") {
+          expect(b.state).not.toBe("running");
+          expect(b.doing).toBeUndefined();
+          for (const n of b.blocks) expect(n.type === "text" ? n.streaming : n.running).toBeUndefined();
+        }
       }
     }
     if (item.undone) expect(item.undoable).toBe(false);
@@ -196,7 +247,7 @@ describe("applyEvent with any sequence of events", () => {
   });
 
   it("is idempotent for the events that describe a state rather than add to it", () => {
-    const idempotent = new Set(["start", "text", "patch", "todo", "answer", "end", "undone", "title", "usage", "config"]);
+    const idempotent = new Set(["start", "text", "patch", "todo", "answer", "end", "undone", "title", "usage", "config", "agent", "agent-patch", "mark"]);
     fc.assert(
       fc.property(eventsArb(40), eventArb(), (events, e) => {
         fc.pre(idempotent.has(e.type));
@@ -430,5 +481,79 @@ describe("titleFrom", () => {
     expect(titleFrom("x".repeat(100))).toBe(`${"x".repeat(42)}…`);
     expect(wellFormedText(titleFrom(`${"a".repeat(41)}😀 and more`))).toBe(true);
     expect(titleFrom("\n\t  \n")).toBe("New chat");
+  });
+});
+
+describe("helpers and marks in a turn", () => {
+  const helper = (id: string): SubagentBlock => ({ type: "agent", id, name: "Explore", label: "Look around", state: "running", blocks: [] });
+
+  it("puts what a helper says and does inside its block, and drops what belongs to no helper", () => {
+    const chat = play([
+      { type: "start", chat: CHAT, turn: "t1" },
+      { type: "delta", chat: CHAT, turn: "t1", text: "Let me" },
+      { type: "agent", chat: CHAT, turn: "t1", block: helper("h1") },
+      { type: "agent", chat: CHAT, turn: "t1", block: helper("h2") },
+      { type: "tool", chat: CHAT, turn: "t1", parent: "h2", block: { type: "tool", kind: "run", label: "ls", id: "x", running: true } },
+      { type: "text", chat: CHAT, turn: "t1", parent: "h1", text: "Found it." },
+      { type: "text", chat: CHAT, turn: "t1", parent: "h1", text: "Found it." },
+      { type: "text", chat: CHAT, turn: "t1", parent: "nobody", text: "Lost words." },
+      { type: "tool", chat: CHAT, turn: "t1", parent: "nobody", block: { type: "tool", kind: "read", label: "a.ts" } },
+      { type: "patch", chat: CHAT, turn: "t1", id: "x", patch: { running: false, output: "a.ts" } },
+      { type: "agent-patch", chat: CHAT, turn: "t1", id: "h1", patch: { doing: "Reading", tokens: 1200 } },
+      { type: "agent-patch", chat: CHAT, turn: "t1", id: "h1", patch: { state: "done", ms: 900 } },
+      // Over is over: a late progress line does not bring it back.
+      { type: "agent-patch", chat: CHAT, turn: "t1", id: "h1", patch: { state: "running", doing: "Still going" } },
+      { type: "agent", chat: CHAT, turn: "t1", block: { ...helper("h1"), label: "A second start with the same id" } },
+    ]);
+    expect(agents(chat)[0]!.blocks).toEqual([
+      { type: "text", text: "Let me" },
+      { type: "agent", id: "h1", name: "Explore", label: "Look around", state: "done", blocks: [{ type: "text", text: "Found it." }], tokens: 1200, ms: 900 },
+      { type: "agent", id: "h2", name: "Explore", label: "Look around", state: "running", blocks: [{ type: "tool", kind: "run", label: "ls", id: "x", running: false, output: "a.ts" }] },
+    ]);
+    applyEvent(chat, { type: "end", chat: CHAT, turn: "t1", state: "stopped" });
+    expect(agents(chat)[0]!.blocks[2]).toEqual({ type: "agent", id: "h2", name: "Explore", label: "Look around", state: "stopped", blocks: [{ type: "tool", kind: "run", label: "ls", id: "x", output: "a.ts" }] });
+  });
+
+  it("keeps only a helper's latest steps and counts the rest", () => {
+    const steps = Array.from({ length: MAX_SUBAGENT_BLOCKS + 25 }, (_, i) => ({ type: "tool" as const, chat: CHAT, turn: "t1", parent: "h1", block: { type: "tool" as const, kind: "read" as const, label: `f${i}.ts` } }));
+    const chat = play([{ type: "start", chat: CHAT, turn: "t1" }, { type: "agent", chat: CHAT, turn: "t1", block: helper("h1") }, ...steps]);
+    const block = agents(chat)[0]!.blocks[0] as SubagentBlock;
+    expect(block.blocks).toHaveLength(MAX_SUBAGENT_BLOCKS);
+    expect(block.earlier).toBe(25);
+    expect(block.blocks[0]).toMatchObject({ label: "f25.ts" });
+    expect(block.blocks[MAX_SUBAGENT_BLOCKS - 1]).toMatchObject({ label: `f${MAX_SUBAGENT_BLOCKS + 24}.ts` });
+  });
+
+  it("replaces a mark by the one with the same id, and leaves no unfinished summary behind", () => {
+    const chat = play([
+      { type: "start", chat: CHAT, turn: "t1" },
+      { type: "mark", chat: CHAT, turn: "t1", block: { type: "mark", id: "m0", mark: "compacting" } },
+      { type: "mark", chat: CHAT, turn: "t1", block: { type: "mark", id: "m0", mark: "compacted", detail: "40k → 9k tokens" } },
+      { type: "text", chat: CHAT, turn: "t1", text: "On we go." },
+      { type: "mark", chat: CHAT, turn: "t1", block: { type: "mark", id: "m1", mark: "compacting" } },
+    ]);
+    const item = agents(chat)[0]!;
+    const held = item.blocks;
+    expect(item.blocks.map((b) => (b.type === "mark" ? b.mark : b.type))).toEqual(["compacted", "text", "compacting"]);
+    applyEvent(chat, { type: "end", chat: CHAT, turn: "t1", state: "failed" });
+    expect(item.blocks.map((b) => (b.type === "mark" ? b.mark : b.type))).toEqual(["compacted", "text"]);
+    // The same list as before, changed in place: whoever was drawing it still has the turn's blocks.
+    expect(item.blocks).toBe(held);
+  });
+
+  it("tells a new process about files a helper changed, and nothing from before the chat was cleared", () => {
+    const chat = play([
+      { type: "user", chat: CHAT, item: { kind: "user", id: "u0", text: "old story" } },
+      { type: "start", chat: CHAT, turn: "t0" },
+      { type: "mark", chat: CHAT, turn: "t0", block: { type: "mark", id: "c", mark: "cleared" } },
+      { type: "end", chat: CHAT, turn: "t0", state: "done" },
+      { type: "user", chat: CHAT, item: { kind: "user", id: "u1", text: "rename it" } },
+      { type: "start", chat: CHAT, turn: "t1" },
+      { type: "agent", chat: CHAT, turn: "t1", block: helper("h1") },
+      { type: "tool", chat: CHAT, turn: "t1", parent: "h1", block: { type: "tool", kind: "edit", label: "a.ts", file: "a.ts" } },
+      { type: "text", chat: CHAT, turn: "t1", text: "Renamed." },
+      { type: "end", chat: CHAT, turn: "t1", state: "done" },
+    ]);
+    expect(transcript(chat)).toBe("User: rename it\n\nYou: Renamed.\n[changed: a.ts]");
   });
 });

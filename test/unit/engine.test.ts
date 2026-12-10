@@ -71,18 +71,22 @@ describe("a chat turn", () => {
     await e.turn("flags", [{ say: "flags-marker" }]);
     const proc = log.procOf("flags-marker")!;
     const args = proc.args!;
-    for (const f of ["-p", "--verbose", "--disable-slash-commands", "--strict-mcp-config", "--include-partial-messages"]) expect(args).toContain(f);
+    for (const f of ["-p", "--verbose", "--include-partial-messages", "--forward-subagent-text"]) expect(args).toContain(f);
+    // A chat is a whole Claude Code session: nothing the CLI offers is switched off.
+    for (const f of ["--disable-slash-commands", "--strict-mcp-config", "--tools"]) expect(args).not.toContain(f);
     expect(flag(proc, "--input-format")).toBe("stream-json");
     expect(flag(proc, "--output-format")).toBe("stream-json");
     expect(flag(proc, "--model")).toBe("sonnet");
     expect(flag(proc, "--permission-prompt-tool")).toBe("mcp__codecork__approve");
-    expect(flag(proc, "--tools")).toBe("Read,Grep,Glob,Bash,WebFetch,WebSearch");
-    expect(flag(proc, "--setting-sources")).toBe("project");
+    expect(flag(proc, "--setting-sources")).toBe("user,project,local");
     // A chat's session is kept so it can be resumed.
     expect(args).not.toContain("--no-session-persistence");
     expect(args).not.toContain("--resume");
-    expect(flag(proc, "--allowedTools")!.split(",")).toEqual(expect.arrayContaining(["Read", "Grep", "Glob", "WebSearch", "mcp__codecork__edit", "mcp__codecork__create_file", "mcp__codecork__update_plan"]));
-    expect(flag(proc, "--allowedTools")).not.toMatch(/Bash|WebFetch|approve/);
+    const allowed = flag(proc, "--allowedTools")!.split(",");
+    expect(allowed).toEqual(expect.arrayContaining(["Read", "Grep", "Glob", "WebSearch", "Task", "Agent", "Skill", "mcp__codecork__edit", "mcp__codecork__create_file", "mcp__codecork__update_plan"]));
+    // Whatever changes or runs something is asked about; the tool that does the asking is never pre-allowed.
+    expect(allowed.filter((t) => /^(Bash|WebFetch|Edit|Write|NotebookEdit)$|approve/.test(t))).toEqual([]);
+    expect(flag(proc, "--disallowedTools")!.split(",")).toEqual(["AskUserQuestion", "EnterPlanMode", "ExitPlanMode", "EnterWorktree", "ExitWorktree"]);
     expect(proc.cwd).toBe(e.root);
   });
 
@@ -147,20 +151,26 @@ describe("tool rows", () => {
       { type: "tool", kind: "run", label: "npm test", id: "b1", running: true },
       { type: "tool", kind: "web", label: "example.com/docs", id: "w1", running: true },
       { type: "tool", kind: "web", label: "how to css", id: "s1", running: true },
-      { type: "tool", kind: "agent", label: "Explore the repo", id: "a1", running: true },
-      { type: "tool", kind: "agent", label: "Second agent", id: "a2", running: true },
       { type: "tool", kind: "read", label: "app/page.tsx", file: "app/page.tsx" },
       { type: "tool", kind: "read", label: "hosts", file: undefined },
       { type: "tool", kind: "search", label: "className" },
       { type: "tool", kind: "search", label: "**/*.tsx" },
+      // A tool this app has never heard of, or one called in a way it does not understand, still gets a row: nothing happens unseen.
+      { type: "tool", kind: "tool", label: "Mystery", id: "x1", running: true },
+      { type: "tool", kind: "tool", label: "Bash", id: "x2", running: true },
     ]);
+    // A helper the agent starts is a block of its own, not a row.
+    expect(e.kind(t, "agent").map((a) => a.block)).toEqual([
+      { type: "agent", id: "a1", name: "Helper", label: "Explore the repo", state: "running", blocks: [] },
+      { type: "agent", id: "a2", name: "Helper", label: "Second agent", state: "running", blocks: [] },
+    ]);
+    expect(e.kind(t, "agent-patch").map((p) => [p.id, p.patch.state])).toEqual([["a1", "failed"]]);
     const patches = e.kind(t, "patch");
     expect(patches.map((p) => [p.id, p.patch])).toEqual([
       // Colour codes and trailing blank lines are stripped.
       ["b1", { running: false, error: undefined, output: "2 passed" }],
       ["w1", { running: false, error: undefined, output: "page\ntwo" }],
       ["s1", { running: false, error: undefined, output: undefined }],
-      ["a1", { running: false, error: true, output: "nope" }],
     ]);
   });
 
@@ -460,7 +470,8 @@ describe("permission: ask", () => {
     expect(f.block).toEqual({ type: "ask", id: "f1", title: "Fetch this page?", detail: "https://example.com/a", state: "pending", rule: undefined });
     e.tasks.answer("ask-web", "f1", true);
     const w = await e.ask(run.turn, 1);
-    expect(w.block).toMatchObject({ id: "w1", title: "Use Write?", detail: "/tmp/x" });
+    // The CLI's own Write is free inside the project; anywhere else it is the user's call.
+    expect(w.block).toMatchObject({ id: "w1", title: "Change a file outside the project?", detail: "/tmp/x" });
     e.tasks.answer("ask-web", "w1", false);
     const o = await e.ask(run.turn, 2);
     expect(o.block).toMatchObject({ id: "o1", title: "Use Odd?", detail: '{"a":1}' });
@@ -585,8 +596,8 @@ describe("permission: full", () => {
     expect(e.texts(t)[0]!.split("\n").slice(1, 5)).toEqual(["Bash:allow", "Bash:allow", "WebFetch:allow", "Anything:allow"]);
     expect(e.read("app/page.tsx")).toContain("Uno");
     const proc = log.procOf("full-marker")!;
-    expect(flag(proc, "--allowedTools")!.split(",")).toEqual(expect.arrayContaining(["Bash", "WebFetch"]));
-    expect(flag(proc, "--tools")).toContain("Bash");
+    expect(flag(proc, "--allowedTools")!.split(",")).toEqual(expect.arrayContaining(["Bash", "WebFetch", "Edit", "Write"]));
+    expect(flag(proc, "--disallowedTools")).not.toMatch(/Bash|Edit|Write/);
   });
 });
 
@@ -623,8 +634,9 @@ describe("permission: plan", () => {
     expect(e.end(t)).toMatchObject({ state: "done", undoable: false });
 
     const proc = log.procOf("plan-marker")!;
-    expect(flag(proc, "--tools")).toBe("Read,Grep,Glob,WebFetch,WebSearch");
-    expect(flag(proc, "--allowedTools")).not.toMatch(/Bash/);
+    // Refused by name, so that skills, helpers and plugins cannot run or change anything during a plan either.
+    expect(flag(proc, "--disallowedTools")!.split(",")).toEqual(expect.arrayContaining(["Bash", "Edit", "Write", "NotebookEdit"]));
+    expect(flag(proc, "--allowedTools")).not.toMatch(/Bash|Edit|Write/);
     const input = log.users().find((u) => u.text?.includes("plan-marker"))!.text!;
     expect(input).toMatch(/^Plan only for this message: do not change files or run commands\./);
     expect(input).toContain("\n\nMessage from the user:\nFAKE:script");

@@ -4,10 +4,11 @@
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { AskBlock, AskState, CircleRef, TodoBlock, ToolBlock, TurnState } from "./chat";
+import type { AskBlock, AskState, CircleRef, MarkBlock, SubagentBlock, SubagentPatch, SubagentState, TodoBlock, ToolBlock, ToolPatch, TurnState } from "./chat";
 import { ClaudePool, type Kind } from "./claude/pool";
 import { ClaudeProcess, type AssistantBlock, type ClaudeMessage, type ClaudeOptions, type ContentBlock, type ResultBlock, type TokenUsage } from "./claude/process";
 import { QUICK_SYSTEM, parseQuickReply, quickPrompt, type QuickFile } from "./claude/quick";
+import { fromInit, fromInitialize, fromMcpStatus, mergeCapabilities, noCapabilities, type Capabilities } from "./claude/session";
 import { StaleEditError, type EditorPort } from "./editor";
 import { applySpan, classOnly, lineOf, locate, minimal, reindent } from "./edits";
 import { APPROVE_TOOL, McpServer, SERVER_NAME, TOOLS, type ToolResult } from "./mcp";
@@ -48,23 +49,32 @@ export interface TaskHost {
   page?(url: string, stamped: boolean): void;
   /** Everything a turn does, for the chat thread. */
   journal?(e: Journal): void;
+  /** What chat sessions here offer (commands, skills, helpers, plugins, MCP servers) became known or changed. */
+  capabilities?(caps: Capabilities): void;
 }
 
 /** A running account of one turn: a chat message or a circle in the preview. */
 export type Journal =
   | { type: "start"; turn: string; chat?: string; prompt: string; mode: TaskMode | "chat"; circle?: CircleRef }
   | { type: "delta"; turn: string; text: string }
-  | { type: "text"; turn: string; text: string }
-  | { type: "tool"; turn: string; block: ToolBlock }
+  /** `parent`: the helper (by the id of the call that started it) that said or did this. */
+  | { type: "text"; turn: string; text: string; parent?: string }
+  | { type: "tool"; turn: string; block: ToolBlock; parent?: string }
   | { type: "end"; turn: string; state: TurnState; detail?: string; ms: number; undoable: boolean }
   | { type: "undone"; turn: string }
-  | { type: "patch"; turn: string; id: string; patch: Partial<Pick<ToolBlock, "running" | "output" | "error" | "label">> }
+  | { type: "patch"; turn: string; id: string; patch: ToolPatch }
   | { type: "todo"; turn: string; items: TodoBlock["items"] }
   | { type: "ask"; turn: string; block: AskBlock }
   | { type: "answer"; turn: string; id: string; state: AskState }
   /** Where the context window stands, and what this turn has cost so far. */
   | { type: "usage"; turn: string; context: number; window: number; input: number; output: number; cacheRead: number; cacheWrite: number; cost: number; final: boolean }
-  | { type: "session"; turn: string; session: string };
+  /** The CLI session behind the chat; empty when the chat was cleared and has none. */
+  | { type: "session"; turn: string; session: string }
+  /** A helper started, and news about one. */
+  | { type: "agent"; turn: string; block: SubagentBlock }
+  | { type: "agent-patch"; turn: string; id: string; patch: SubagentPatch }
+  /** A line across the thread: cleared, summarising, summarised. */
+  | { type: "mark"; turn: string; block: MarkBlock };
 
 /** What a chat's process is started with. A change means a new process, resumed from the same session. */
 export interface ChatConfig {
@@ -102,6 +112,8 @@ interface ChatEntry {
   asks: Map<string, (allow: boolean) => void>;
   /** Cost the process had reported before the current turn. */
   cost: number;
+  /** Tool calls a helper made in the current turn, by tool-use id: the helper's name, so a question about one says who is asking. */
+  owners: Map<string, string>;
 }
 
 type TaskMessage = Extract<OverlayMessage, { type: "task" }>;
@@ -123,6 +135,15 @@ interface Task {
   created: string[];
   /** Text of each file before this task first touched it. */
   baseline: Map<string, string>;
+  /** Files CodeCork typed into itself, which it may have left unsaved. */
+  typed: Set<string>;
+  /**
+   * Files the CLI's own Edit or Write changed, with the text each had before the latest of those changes.
+   * The change is booked as an edit once what the file became is known: at the next change, or when the turn ends.
+   */
+  open: Map<string, string>;
+  /** Results of those tools that have arrived and are waiting their turn at a file. */
+  writing: number;
   proc?: ClaudeProcess;
   state: TaskState;
   /** The process said something: it is past start-up, so a failure is not a failed resume. */
@@ -157,8 +178,9 @@ How to work here:
 const chatSystem = (next: boolean): string => `You are the agent inside CodeCork, an agent-first workspace for building ${next ? "Next.js (App Router, Tailwind CSS) apps" : "apps and websites"}. The user talks to you in a chat beside a live preview of their running app. They usually have no code open: they watch the preview, and they can select things in it to change them.
 
 How to work here:
-- Change files only with the mcp__${SERVER_NAME}__edit and mcp__${SERVER_NAME}__create_file tools. A file is saved when it parses, and the preview hot-reloads on save. If an edit reports that the file was not saved, fix it with your next edit.
+- Change files with the mcp__${SERVER_NAME}__edit and mcp__${SERVER_NAME}__create_file tools. A file is saved when it parses, and the preview hot-reloads on save. If an edit reports that the file was not saved, fix it with your next edit. The built-in Edit and Write tools work too, for when a skill or a file type calls for them; the user sees and can undo those changes the same way.
 - Find code with Read, Grep and Glob before editing an existing file.
+- The user's skills, subagents, plugins and MCP servers are all here. Use a skill or hand part of the work to a subagent when one fits; the user sees what each is doing. Anything that needs the user's yes is asked for them in the chat.
 - Build in steps that each leave the app rendering: create a component before the page imports it, and keep every file syntactically valid.
 - You can run commands with Bash: install packages, run scripts and checks, use git. Prefer the project's package manager. The dev server is already running and CodeCork manages it: never start, stop or restart it, and never run a production build while working, because that breaks the running preview.
 - For a request with three or more steps, call mcp__${SERVER_NAME}__update_plan first with a short checklist and keep it current as you go. Skip it for small changes.
@@ -181,13 +203,58 @@ export class TaskManager {
   private readonly fileLocks = new Map<string, Promise<unknown>>();
   private readonly chats = new Map<string, ChatEntry>();
   private disposed = false;
+  private caps: Capabilities = noCapabilities();
 
   constructor(private readonly host: TaskHost) {}
 
   async start(): Promise<void> {
     await this.mcp.start();
-    this.pool = new ClaudePool((kind) => this.processOptions(kind), this.host.log);
+    this.pool = new ClaudePool(
+      (kind) => this.processOptions(kind),
+      this.host.log,
+      // The spare chat process is booted before anyone types: asking it now fills the slash menu ahead of the first message.
+      (kind, proc) => (kind === "chat" ? void this.inspect(proc) : undefined),
+    );
     this.pool.warm();
+  }
+
+  // ---- what a chat session offers ---------------------------------------------
+
+  /** Commands, skills, helpers, plugins and MCP servers of chat sessions in this project, as last heard from the CLI. */
+  capabilities(): Capabilities {
+    return this.caps;
+  }
+
+  private learn(more: Parameters<typeof mergeCapabilities>[1]): void {
+    const next = mergeCapabilities(this.caps, more);
+    // The CLI repeats itself at the start of every turn; only a change is worth telling the window.
+    if (JSON.stringify(next) === JSON.stringify(this.caps)) return;
+    this.caps = next;
+    this.host.capabilities?.(next);
+  }
+
+  /** Asks a chat process what it offers. The answers come from the CLI itself; the model is not involved. */
+  private async inspect(proc: ClaudeProcess): Promise<void> {
+    try {
+      this.learn({ initialize: fromInitialize(await proc.request({ subtype: "initialize" })) });
+      this.learn({ servers: fromMcpStatus(await proc.request({ subtype: "mcp_status" })) });
+    } catch (err) {
+      // An older CLI, or a process that was stopped first: the lists fill in from the first turn instead.
+      if (!this.disposed && !proc.exited) this.host.log(`claude #${proc.id}: could not list what the session offers (${(err as Error).message})`);
+    }
+  }
+
+  /** Asks again how the MCP servers are doing (one may have connected, or need signing in), using any chat process that is up. */
+  async refreshCapabilities(): Promise<Capabilities> {
+    const live = [...this.chats.values()].map((e) => e.proc).find((p) => !p.exited) ?? this.pool.peek("chat");
+    if (live) {
+      try {
+        this.learn({ servers: fromMcpStatus(await live.request({ subtype: "mcp_status" }, 8000)) });
+      } catch {
+        // What was known stays.
+      }
+    }
+    return this.caps;
   }
 
   dispose(): void {
@@ -255,6 +322,9 @@ export class TaskManager {
       edits: [],
       created: [],
       baseline: new Map(),
+      typed: new Set(),
+      open: new Map(),
+      writing: 0,
       state: "thinking",
     };
     this.active.set(task.id, task);
@@ -326,6 +396,14 @@ export class TaskManager {
     return { model: s.chatModel, effort: s.chatEffort, permission: s.permission ?? "ask" };
   }
 
+  /** True when the message is a slash command the session has (or may have: before the CLI has said, anything shaped like one). */
+  private isCommand(text: string): boolean {
+    // "/home/me/file is broken" is a path, not a command: a name has no slash in it.
+    const name = /^\/([^\s/]+)(\s|$)/.exec(text)?.[1];
+    if (!name) return false;
+    return !this.caps.known || this.caps.commands.some((c) => c.name === name || !!c.aliases?.includes(name));
+  }
+
   /** One user message in a chat. Resolves when the turn is over, however it ended. */
   async sendChat(req: ChatRequest, retry = false): Promise<void> {
     const config = req.config ?? this.defaults();
@@ -350,8 +428,11 @@ export class TaskManager {
       );
     }
     entry.rules = req.rules ?? [];
-    const cold = !resumed && this.coldStart.delete(entry.proc);
-    const task: Task = { id: req.turn, prompt: req.text, mode: "chat", startedAt: Date.now(), edits: [], created: [], baseline: new Map(), state: "thinking", proc: entry.proc };
+    // A slash command is one only when the message begins with it, so it travels alone: no notes in front, and the
+    // story so far waits for the next real message.
+    const slash = this.isCommand(req.text);
+    const cold = !resumed && !slash && this.coldStart.delete(entry.proc);
+    const task: Task = { id: req.turn, prompt: req.text, mode: "chat", startedAt: Date.now(), edits: [], created: [], baseline: new Map(), typed: new Set(), open: new Map(), writing: 0, state: "thinking", proc: entry.proc };
     entry.turn = task;
     this.active.set(task.id, task);
     this.host.editor.status(this.statusLine());
@@ -360,13 +441,14 @@ export class TaskManager {
 
     // A process that has not seen the conversation gets the earlier turns as text.
     const history = cold && req.transcript ? `Earlier in this conversation (you are picking it back up):\n${req.transcript}` : undefined;
-    const lead = [req.context, history, config.permission === "plan" ? PLAN_NOTE : undefined].filter(Boolean).join("\n\n");
+    const lead = slash ? "" : [req.context, history, config.permission === "plan" ? PLAN_NOTE : undefined].filter(Boolean).join("\n\n");
     const text = lead ? `${lead}\n\nMessage from the user:\n${req.text}` : req.text;
     const content: ContentBlock[] = [{ type: "text", text }, ...(req.images ?? [])];
     let outcome: { state: TurnState; detail?: string } = { state: "done" };
     let again = false;
     try {
       await this.converse(task, entry.proc, content, CHAT_TIMEOUT, entry);
+      await this.settle(task);
       const unsaved = await this.unsaved(task);
       if (unsaved) outcome = { state: "failed", detail: unsaved };
     } catch (err) {
@@ -381,6 +463,9 @@ export class TaskManager {
     } finally {
       for (const answer of entry.asks.values()) answer(false);
       entry.asks.clear();
+      entry.owners.clear();
+      // A turn that failed or was stopped still changed what it changed: those edits stay undoable.
+      if (task.open.size || task.writing) await this.settle(task).catch(() => undefined);
       entry.turn = undefined;
       if (again) this.active.delete(task.id);
       else this.finish(task, outcome);
@@ -405,9 +490,26 @@ export class TaskManager {
       proc = new ClaudeProcess(made.options);
       proc.ready.catch(() => undefined);
       session = made.tag;
+      // Only worth asking when nothing has answered yet: every chat process in a project offers the same.
+      if (!this.caps.known) void this.inspect(proc);
     }
     if (!resume) this.coldStart.add(proc);
-    return { proc, session, key, config, rules: [], asks: new Map(), cost: 0 };
+    return { proc, session, key, config, rules: [], asks: new Map(), cost: 0, owners: new Map() };
+  }
+
+  /**
+   * Starts the chat over: the process that remembers the conversation is let go and the session is forgotten, so the
+   * next message begins with nothing in its context. The thread keeps its messages, with a line where it was cleared.
+   */
+  clearChat(chat: string, turn: string, config: ChatConfig = this.defaults()): void {
+    if (this.chats.get(chat)?.turn) throw new Error("This chat is still working on the last message");
+    this.closeChat(chat);
+    const j = this.host.journal;
+    j?.({ type: "start", turn, chat, prompt: "/clear", mode: "chat" });
+    j?.({ type: "mark", turn, block: { type: "mark", id: `${turn}-clear`, mark: "cleared" } });
+    j?.({ type: "session", turn, session: "" });
+    j?.({ type: "usage", turn, context: 0, window: modelInfo(config.model).window, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, final: false });
+    j?.({ type: "end", turn, state: "done", ms: 0, undoable: false });
   }
 
   /** The user's answer to a permission question. `always` also saves the rule for the rest of this process. */
@@ -449,6 +551,17 @@ export class TaskManager {
       this.host.journal?.({ type: "usage", turn: task.id, context, window: window.size, input: window.input, output: window.output, cacheRead: window.cacheRead, cacheWrite: window.cacheWrite, cost, final });
     };
     let last: TokenUsage | undefined;
+    /** Tokens left in the window by a summary, until the next reply says where the window really stands. */
+    let compacted: number | undefined;
+    let marks = 0;
+    const journal = (e: Journal): void => this.host.journal?.(e);
+    /** Tool calls announced in this turn, by id: what was called, and by which helper. */
+    const calls = new Map<string, { name: string; input: Record<string, unknown>; parent?: string }>();
+    /** Helpers started by the agent itself in this turn: each has a block of its own in the thread. */
+    const helpers = new Set<string>();
+    /** The helper block something belongs in: a helper started by another helper is shown inside the outer one. */
+    const blockFor = (parent: string | undefined): string | undefined => (parent === undefined || helpers.has(parent) ? parent : (calls.get(parent)?.parent ?? parent));
+    const finished = (state: SubagentState, u: { duration_ms?: unknown; total_tokens?: unknown; tool_uses?: unknown }): SubagentPatch => ({ state, ms: num(u.duration_ms), tokens: num(u.total_tokens), tools: num(u.tool_uses) });
     return new Promise<void>((resolve, reject) => {
       const done = (fn: () => void): void => {
         clearTimeout(timer);
@@ -457,39 +570,96 @@ export class TaskManager {
         fn();
       };
       const onMessage = (m: ClaudeMessage): void => {
+        const parent = typeof m.parent_tool_use_id === "string" && m.parent_tool_use_id ? m.parent_tool_use_id : undefined;
         if (m.type === "stream_event") {
           const ev = m.event as { type?: string; delta?: { type?: string; text?: string } } | undefined;
-          if (ev?.type === "content_block_delta" && ev.delta?.type === "text_delta" && typeof ev.delta.text === "string" && ev.delta.text) {
-            this.host.journal?.({ type: "delta", turn: task.id, text: ev.delta.text });
+          // Only the agent's own words are streamed into the thread; a helper's arrive whole.
+          if (!parent && ev?.type === "content_block_delta" && ev.delta?.type === "text_delta" && typeof ev.delta.text === "string" && ev.delta.text) {
+            journal({ type: "delta", turn: task.id, text: ev.delta.text });
           }
         } else if (m.type === "assistant") {
           task.heard = true;
+          const into = blockFor(parent);
           for (const block of blocksOf<AssistantBlock>(m.message?.content)) {
-            if (block.type === "text" && typeof block.text === "string" && block.text.trim()) this.host.journal?.({ type: "text", turn: task.id, text: block.text });
+            if (block.type === "text" && typeof block.text === "string" && block.text.trim()) journal({ type: "text", turn: task.id, text: block.text, parent: into });
             else if (block.type === "tool_use" && typeof block.name === "string") {
-              const seen = this.builtin(block.name, block.input && typeof block.input === "object" ? block.input : {}, typeof block.id === "string" ? block.id : undefined);
-              if (seen) this.host.journal?.({ type: "tool", turn: task.id, block: seen });
+              const input = block.input && typeof block.input === "object" ? block.input : {};
+              const id = typeof block.id === "string" && block.id ? block.id : undefined;
+              if (id) calls.set(id, { name: block.name, input, parent: into });
+              if (id && into && entry) entry.owners.set(id, helperName(calls.get(into)?.input));
+              if (entry && id && !parent && (block.name === "Agent" || block.name === "Task")) {
+                helpers.add(id);
+                journal({ type: "agent", turn: task.id, block: { type: "agent", id, name: helperName(input), label: str(input.description, 120) || "Working on part of this", state: "running", blocks: [] } });
+              } else if (block.name === "TodoWrite") {
+                // The CLI's own checklist is the same thing as CodeCork's plan: one list per turn.
+                const items = todoItems(input.todos);
+                if (!parent && items.length) journal({ type: "todo", turn: task.id, items });
+              } else {
+                const seen = this.builtin(block.name, input, id);
+                if (seen) journal({ type: "tool", turn: task.id, block: seen, parent: into });
+              }
             }
           }
-          if (m.message?.usage) {
+          if (m.message?.usage && !parent) {
             last = m.message.usage;
+            compacted = undefined;
             usage(last, 0, false);
           }
         } else if (m.type === "user") {
           // What a built-in tool returned: attach it to the row that announced the call.
           for (const block of blocksOf<ResultBlock>(m.message?.content)) {
             if (block.type !== "tool_result" || typeof block.tool_use_id !== "string" || !block.tool_use_id) continue;
-            const text = typeof block.content === "string" ? block.content : blocksOf<{ text?: unknown }>(block.content).map((c) => (typeof c.text === "string" ? c.text : "")).join("\n");
-            this.host.journal?.({ type: "patch", turn: task.id, id: block.tool_use_id, patch: { running: false, error: block.is_error || undefined, output: clip(text) || undefined } });
+            const id = block.tool_use_id;
+            const said = typeof block.content === "string" ? block.content : blocksOf<{ text?: unknown }>(block.content).map((c) => (typeof c.text === "string" ? c.text : "")).join("\n");
+            const call = calls.get(id);
+            const failed = block.is_error === true;
+            if (helpers.has(id)) {
+              // A helper sent to work in the background answers at once and reports later; any other answer is its report.
+              const r = rec(m.tool_use_result);
+              const over = failed || r.status === undefined || r.status === "completed";
+              if (over) journal({ type: "agent-patch", turn: task.id, id, patch: finished(failed ? "failed" : "done", { duration_ms: r.totalDurationMs, total_tokens: r.totalTokens, tool_uses: r.totalToolUseCount }) });
+            } else if (call && WRITES.has(call.name)) {
+              void this.wrote(task, id, call.input, m.tool_use_result, failed, said);
+            } else if (call?.name === "Skill") {
+              journal({ type: "patch", turn: task.id, id, patch: { running: false, error: failed || undefined, output: failed ? clip(said, 600) || undefined : undefined } });
+            } else {
+              journal({ type: "patch", turn: task.id, id, patch: { running: false, error: failed || undefined, output: clip(said) || undefined } });
+            }
+          }
+        } else if (m.type === "system" && entry) {
+          const id = typeof m.tool_use_id === "string" ? m.tool_use_id : "";
+          if (m.subtype === "init") this.learn({ init: fromInit(m) });
+          else if (m.subtype === "status" && m.status === "compacting") {
+            journal({ type: "mark", turn: task.id, block: { type: "mark", id: `${task.id}-compact-${marks}`, mark: "compacting" } });
+          } else if (m.subtype === "status" && typeof m.compact_result === "string" && m.compact_result !== "success") {
+            journal({ type: "mark", turn: task.id, block: { type: "mark", id: `${task.id}-compact-${marks++}`, mark: "failed", detail: str(m.compact_error, 200) || undefined } });
+          } else if (m.subtype === "compact_boundary") {
+            const meta = rec(m.compact_metadata);
+            const before = num(meta.pre_tokens);
+            const after = num(meta.post_tokens);
+            const detail = before !== undefined && after !== undefined ? `${tokens(before)} → ${tokens(after)} tokens` : undefined;
+            journal({ type: "mark", turn: task.id, block: { type: "mark", id: `${task.id}-compact-${marks++}`, mark: "compacted", detail, auto: meta.trigger === "auto" || undefined } });
+            if (after !== undefined) {
+              compacted = after;
+              journal({ type: "usage", turn: task.id, context: after, window: window.size, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, final: false });
+            }
+          } else if (m.subtype === "task_progress" && helpers.has(id)) {
+            const u = rec(m.usage);
+            journal({ type: "agent-patch", turn: task.id, id, patch: { doing: str(m.description, 120) || undefined, tokens: num(u.total_tokens), tools: num(u.tool_uses) } });
+          } else if (m.subtype === "task_notification" && helpers.has(id)) {
+            journal({ type: "agent-patch", turn: task.id, id, patch: finished(m.status === "completed" ? "done" : m.status === "failed" ? "failed" : "stopped", rec(m.usage)) });
           }
         } else if (m.type === "result") {
           task.heard = true;
           if (entry) {
-            if (m.session_id) this.host.journal?.({ type: "session", turn: task.id, session: m.session_id });
+            if (m.session_id) journal({ type: "session", turn: task.id, session: m.session_id });
             const size = Object.values(m.modelUsage ?? {}).map((u) => u.contextWindow ?? 0).sort((a, b) => b - a)[0];
             if (size) window.size = size;
             const total = m.total_cost_usd ?? entry.cost;
-            usage(last ?? m.usage, Math.max(0, total - entry.cost), true);
+            const spent = Math.max(0, total - entry.cost);
+            // After a summary with no reply behind it, the window holds what the summary left, not what the turn's bill says.
+            if (compacted !== undefined) journal({ type: "usage", turn: task.id, context: compacted, window: window.size, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: spent, final: true });
+            else usage(last ?? m.usage, spent, true);
             entry.cost = total;
           }
           if (m.is_error) done(() => reject(new Error(claudeError(String(m.result ?? m.subtype ?? "error")))));
@@ -523,12 +693,85 @@ export class TaskManager {
     }
     if (name === "Grep" && typeof input.pattern === "string") return { type: "tool", kind: "search", label: input.pattern.slice(0, 60) };
     if (name === "Glob" && typeof input.pattern === "string") return { type: "tool", kind: "search", label: input.pattern.slice(0, 60) };
-    return null;
+    if (WRITES.has(name)) {
+      // The CLI's own editing tools: the row fills in (lines added and removed) when the result says what changed.
+      const raw = str(input.file_path, 1000) || str(input.notebook_path, 1000);
+      const file = raw ? this.resolve(raw) : null;
+      return { type: "tool", kind: "edit", label: file ?? (path.basename(raw) || name), file: file ?? undefined, id, running: true };
+    }
+    if (name === "Skill") return { type: "tool", kind: "skill", label: str(input.skill, 80) || "a skill", id, running: true };
+    const other = foreignTool(name);
+    if (other) return { type: "tool", kind: "tool", label: `${other.tool.replace(/[_-]+/g, " ")} · ${other.server}`.slice(0, 120), id, running: true };
+    // CodeCork's own tools write their own rows, and the CLI's bookkeeping is not something to show.
+    if (name.startsWith("mcp__") || QUIET.has(name) || !/^[\w.-]{1,60}$/.test(name)) return null;
+    // A sub-agent started by a helper, or a tool newer than this app: one plain row, so nothing happens unseen.
+    if (name === "Task" || name === "Agent") return { type: "tool", kind: "agent", label: str(input.description, 80) || name, id, running: true };
+    return { type: "tool", kind: "tool", label: name, id, running: true };
+  }
+
+  /**
+   * The CLI's own Edit or Write changed a file (a skill, a helper or the agent itself used it). The result says what
+   * the file was before, which is all that is needed to show the change in the thread and to undo it later.
+   */
+  private async wrote(task: Task, id: string, input: Record<string, unknown>, result: unknown, failed: boolean, said: string): Promise<void> {
+    const r = rec(result);
+    const raw = str(r.filePath, 4000) || str(input.file_path, 4000) || str(input.notebook_path, 4000);
+    const file = raw ? this.resolve(raw) : null;
+    if (failed || !file) {
+      // Refused, or outside the project: nothing here to track or undo.
+      this.host.journal?.({ type: "patch", turn: task.id, id, patch: { running: false, error: failed || undefined, output: failed ? clip(said, 600) || undefined : undefined } });
+      return;
+    }
+    const before = typeof r.originalFile === "string" ? r.originalFile : null;
+    const hunks = hunkStats(r.structuredPatch);
+    task.writing++;
+    await this.locked(file, async () => {
+      task.writing--;
+      const created = before === null && (r.type === "create" || r.originalFile === null);
+      // Read once here so the code pane and a later undo agree on what the file now holds.
+      this.host.editor.changed?.(file, hunks?.line ?? 1, Math.max(1, hunks?.added ?? 1), created);
+      if (created) {
+        if (!task.created.includes(file) && !task.baseline.has(file)) task.created.push(file);
+        const now = typeof r.content === "string" ? r.content : await this.host.editor.read(file).catch(() => "");
+        this.host.journal?.({ type: "patch", turn: task.id, id, patch: { running: false, kind: "create", label: file, file, added: lineCount(now) } });
+        return;
+      }
+      if (before !== null && !task.created.includes(file)) {
+        this.book(task, file, before);
+        if (!task.baseline.has(file)) task.baseline.set(file, before);
+        task.open.set(file, before);
+      }
+      this.host.journal?.({ type: "patch", turn: task.id, id, patch: { running: false, label: file, file, line: hunks?.line, added: hunks?.added, removed: hunks?.removed } });
+    });
+  }
+
+  /** Books what happened to `file` between the text held for it in `task.open` and `now` as one undoable edit. */
+  private book(task: Task, file: string, now: string): void {
+    const before = task.open.get(file);
+    task.open.delete(file);
+    if (before === undefined || before === now) return;
+    const span = minimal(before, 0, before.length, now);
+    task.edits.push({ file, start: span.start, removed: before.slice(span.start, span.end), inserted: span.text });
+  }
+
+  /** Books every change the CLI's own tools made that is still open, against what each file holds now. */
+  private async settle(task: Task): Promise<void> {
+    // A result that came in with the end of the turn may still be on its way through its file's queue.
+    await Promise.all([...this.fileLocks.values()]);
+    for (const file of [...task.open.keys()]) {
+      await this.locked(file, async () => {
+        const now = await this.host.editor.read(file).catch(() => null);
+        // A file that is gone cannot be put back by retyping; what was booked before stays.
+        if (now === null) task.open.delete(file);
+        else this.book(task, file, now);
+      });
+    }
   }
 
   /** Names a file this turn left unsaved because it does not parse, if any. */
   private async unsaved(task: Task): Promise<string | null> {
-    const touched = [...task.baseline.keys()].filter((f) => task.edits.some((e) => e.file === f));
+    // Only what CodeCork typed can be unsaved; the CLI's own tools write straight to disk.
+    const touched = [...task.typed];
     for (const file of touched) {
       const err = await this.host.editor.read(file).then((t) => syntaxError(file, t), () => null);
       if (err) return `${path.basename(file)} was left unsaved: ${err}`;
@@ -701,26 +944,58 @@ export class TaskManager {
     const deny = (message: string): ToolResult => ({ text: JSON.stringify({ behavior: "deny", message }) });
     const mode = entry?.config.permission ?? "ask";
     if (mode === "full") return allow();
-    if (mode === "plan" || !entry) return deny("Plan only: nothing may run or change. Describe what you would do instead.");
+    if (!entry) return deny("Plan only: nothing may run or change. Describe what you would do instead.");
+    // Starting a helper, picking up a skill, keeping a checklist: none of these does anything by itself. What a helper or a skill then does is asked about in its own right.
+    if (HARMLESS.has(tool)) return allow();
+    const other = foreignTool(tool);
+    // A plan may still look something up with one of the user's own servers, if the user says so.
+    if (mode === "plan" && !other) return deny("Plan only: nothing may run or change. Describe what you would do instead.");
 
-    const command = tool === "Bash" ? String(input.command ?? "") : "";
-    const danger = command ? risk(command) : null;
-    if (mode === "auto" && !danger) return allow();
-    if (command && !danger && allowedBy(entry.rules, command)) return allow();
-    if (tool === "WebSearch") return allow();
+    let title: string;
+    let detail: string;
+    let rule: string | undefined;
+    if (WRITES.has(tool)) {
+      // The CLI's own Edit and Write: inside the project they are what the chat is for, like CodeCork's own edit tools.
+      const raw = String(input.file_path ?? input.notebook_path ?? "");
+      const file = raw ? this.resolve(raw) : null;
+      if (file && !agentSettings(file)) return allow();
+      title = file ? AGENT_SETTINGS_ASK : "Change a file outside the project?";
+      detail = raw || JSON.stringify(input).slice(0, 300);
+    } else if (other) {
+      // A tool from one of the user's MCP servers or plugins: nothing here can tell what it does, so the user decides, once or for good.
+      rule = `${TOOL_RULE}${tool}`;
+      if (entry.rules.includes(rule)) return allow();
+      title = `Use ${other.tool.replace(/[_-]+/g, " ")} from ${other.server}?`;
+      detail = Object.keys(input).length ? JSON.stringify(input) : tool;
+    } else {
+      const command = tool === "Bash" ? String(input.command ?? "") : "";
+      const danger = command ? risk(command) : null;
+      if (mode === "auto" && !danger) return allow();
+      if (command && !danger && allowedBy(entry.rules, command)) return allow();
+      if (tool === "WebSearch") return allow();
+      title = command ? (danger ? `Run a command that ${danger}?` : "Run this command?") : tool === "WebFetch" ? "Fetch this page?" : `Use ${tool}?`;
+      detail = command || String(input.url ?? input.query ?? input.file_path ?? JSON.stringify(input).slice(0, 300));
+      rule = command && !danger ? (ruleFor(command) ?? undefined) : undefined;
+    }
+    const yes = await this.question(task, entry, id, { title, detail, rule });
+    return yes ? allow() : deny("The user said no to this. Do not retry it; continue another way or ask what they would prefer.");
+  }
 
-    const title = command ? (danger ? `Run a command that ${danger}?` : "Run this command?") : tool === "WebFetch" ? "Fetch this page?" : `Use ${tool}?`;
-    const detail = command || String(input.url ?? input.query ?? input.file_path ?? JSON.stringify(input).slice(0, 300));
-    const rule = command && !danger ? (ruleFor(command) ?? undefined) : undefined;
-    this.host.journal?.({ type: "ask", turn: task.id, block: { type: "ask", id, title, detail: detail.slice(0, 600), state: "pending", rule } });
+  /** Puts a question to the user in the thread and waits for the answer. A turn that ends first answers no. */
+  private async question(task: Task, entry: ChatEntry, id: string, q: { title: string; detail: string; rule?: string }): Promise<boolean> {
+    // Asked by a helper: say which, so the user knows whose request this is.
+    const from = entry.owners.get(id);
+    this.host.journal?.({ type: "ask", turn: task.id, block: { type: "ask", id, title: q.title, detail: q.detail.slice(0, 600), state: "pending", rule: q.rule, ...(from ? { from } : {}) } });
     // An id asked about twice: the earlier question is over, or its answer could never arrive.
     entry.asks.get(id)?.(false);
     let settle!: (allow: boolean) => void;
     const yes = await new Promise<boolean>((resolve) => entry.asks.set(id, (settle = resolve)));
     if (entry.asks.get(id) === settle) entry.asks.delete(id);
     this.host.journal?.({ type: "answer", turn: task.id, id, state: yes ? "allowed" : "denied" });
-    return yes ? allow() : deny("The user said no to this. Do not retry it; continue another way or ask what they would prefer.");
+    return yes;
   }
+
+  private asked = 0;
 
   private async tool(task: Task, name: string, args: Record<string, unknown>, entry?: ChatEntry): Promise<ToolResult> {
     if (name === APPROVE_TOOL) return this.approve(task, entry, args);
@@ -738,6 +1013,11 @@ export class TaskManager {
     const editor = this.host.editor;
     const file = typeof args.path === "string" ? this.resolve(args.path) : null;
     if (!file) return { text: "`path` must be a file inside the project.", isError: true };
+    if (entry && entry.config.permission !== "full" && (name === "edit" || name === "create_file") && agentSettings(file)) {
+      // These files decide what the agent may do without asking and what runs by itself: it does not rewrite them unasked.
+      const yes = await this.question(task, entry, `${task.id}-settings-${++this.asked}`, { title: AGENT_SETTINGS_ASK, detail: file });
+      if (!yes) return { text: "The user said no to changing that file. Do not retry it; continue another way or ask what they would prefer.", isError: true };
+    }
     switch (name) {
       case "open_file":
         if (!(await editor.exists(file))) return { text: `${file} does not exist.`, isError: true };
@@ -803,6 +1083,8 @@ export class TaskManager {
         } catch {
           return { ok: false, message: `${file} does not exist` };
         }
+        // What the CLI's own tools did to this file earlier in the turn is booked first, so undo runs in the order things happened.
+        if (task.open.has(file)) this.book(task, file, text);
         // Models write \n; keep a CRLF file CRLF.
         if (text.includes("\r\n")) {
           old = old.replace(/\r?\n/g, "\r\n");
@@ -839,6 +1121,7 @@ export class TaskManager {
           return { ok: false, message: (err as Error).message };
         }
         if (!task.baseline.has(file)) task.baseline.set(file, text);
+        task.typed.add(file);
         const removed = text.slice(span.start, span.end);
         task.edits.push({ file, start: span.start, removed, inserted: span.text });
         this.host.journal?.({
@@ -988,18 +1271,113 @@ export class TaskManager {
         partialMessages: true,
         persist: true,
         resume,
-        tools: plan ? "Read,Grep,Glob,WebFetch,WebSearch" : "Read,Grep,Glob,Bash,WebFetch,WebSearch",
-        // Everything else the CLI wants to do goes through the approve tool.
-        allowedTools: ["Read", "Grep", "Glob", "WebSearch", ...EDIT_TOOLS, ...(full ? ["Bash", "WebFetch"] : [])],
+        // A chat is a whole Claude Code session: every tool the CLI has, the user's and the project's settings and
+        // memory, their skills, commands, helpers, plugins and MCP servers. The preview's tasks get none of this.
+        settingSources: "user,project,local",
+        slashCommands: true,
+        userMcp: true,
+        subagentText: true,
+        // Read after the user's own settings, so it wins: a default mode of "accept everything" there must not switch
+        // off the choice made in CodeCork. What the user allowed rule by rule in their settings still stands.
+        settings: { permissions: { defaultMode: "default" } },
+        // Looking and delegating need no yes. Everything else the CLI wants to do goes through the approve tool.
+        allowedTools: ["Read", "Grep", "Glob", "WebSearch", "Task", "Agent", "Skill", ...EDIT_TOOLS, ...(full ? ["Bash", "WebFetch", ...WRITES] : [])],
+        // Tools that put a question or a mode switch on a terminal nobody is looking at; a plan also takes away what changes things.
+        disallowedTools: [...NO_TERMINAL, ...(plan ? ["Bash", ...WRITES] : [])],
         permissionTool: `mcp__${SERVER_NAME}__${APPROVE_TOOL}`,
         mcp: { [SERVER_NAME]: { type: "http", url: session.url } },
-        settingSources: "project",
       },
     };
   }
 }
 
 const EDIT_TOOLS = TOOLS.map((t) => `mcp__${SERVER_NAME}__${t.name}`);
+
+/** The CLI's own tools that change files. */
+const WRITES = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
+
+/** Tools that only make sense with a person at a terminal. */
+const NO_TERMINAL = ["AskUserQuestion", "EnterPlanMode", "ExitPlanMode", "EnterWorktree", "ExitWorktree"];
+
+/** Tools that do nothing by themselves: they start a helper, load a skill, or keep the CLI's own books. */
+const HARMLESS = new Set(["Task", "Agent", "Skill", "TodoWrite", "ToolSearch", "TaskOutput", "TaskStop", "BashOutput", "KillShell", "Read", "Grep", "Glob", "LS", "NotebookRead"]);
+
+/** The CLI's bookkeeping tools: nothing to show for them in the thread. */
+const QUIET = new Set(["TodoWrite", "ToolSearch", "TaskOutput", "TaskStop", "BashOutput", "KillShell", "ListMcpResourcesTool", "LS", "NotebookRead"]);
+
+/** How a saved "always allow" for a tool is told from one for a command (a command rule never has a colon in it). */
+export const TOOL_RULE = "tool:";
+
+/**
+ * Files that decide what an agent may do without asking, and what runs by itself: Claude Code's settings and hooks,
+ * the project's MCP servers, git's hooks and config. An agent that could rewrite them unasked could give itself any permission.
+ */
+const AGENT_SETTINGS = /(^|\/)\.claude\/(settings(\.local)?\.json$|hooks\/)|(^|\/)\.mcp\.json$|(^|\/)\.git\/(hooks\/|config$)/i;
+function agentSettings(file: string): boolean {
+  return AGENT_SETTINGS.test(file.replace(/\\/g, "/"));
+}
+const AGENT_SETTINGS_ASK = "Change the agent's own settings?";
+
+/** `mcp__github__create_issue` -> the server and the tool, for a tool that is not one of CodeCork's own. */
+export function foreignTool(name: string): { server: string; tool: string } | null {
+  const m = /^mcp__(.+?)__(.+)$/.exec(name);
+  if (!m || m[1] === SERVER_NAME) return null;
+  // A plugin's server is named "plugin_<plugin>_<server>": the last part is the name people know it by.
+  return { server: m[1]!.replace(/^plugin_/, "").replace(/_/g, " ").slice(0, 60), tool: m[2]!.slice(0, 80) };
+}
+
+function str(v: unknown, cap: number): string {
+  return typeof v === "string" ? v.slice(0, cap) : "";
+}
+
+function num(v: unknown): number | undefined {
+  return typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.round(v) : undefined;
+}
+
+function rec(v: unknown): Record<string, unknown> {
+  return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+}
+
+/** 184320 -> "184k". */
+function tokens(n: number): string {
+  return n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n);
+}
+
+/** The name a helper goes by: the kind it was started as. */
+function helperName(input: Record<string, unknown> | undefined): string {
+  return str(input?.subagent_type, 60) || "Helper";
+}
+
+/** The CLI's own checklist (TodoWrite) in the shape of the plan block. */
+function todoItems(v: unknown): TodoBlock["items"] {
+  return (Array.isArray(v) ? v : [])
+    .map((t) => rec(t))
+    .map((t) => ({ text: (str(t.content, 160) || str(t.activeForm, 160)).trim(), status: t.status === "completed" ? ("done" as const) : t.status === "in_progress" ? ("active" as const) : ("pending" as const) }))
+    .filter((t) => t.text)
+    .slice(0, 20);
+}
+
+/** Lines added and removed, and the first line that changed, from the patch the CLI reports with an Edit or Write. */
+function hunkStats(v: unknown): { added: number; removed: number; line: number } | undefined {
+  if (!Array.isArray(v) || v.length === 0) return undefined;
+  let added = 0;
+  let removed = 0;
+  let line: number | undefined;
+  for (const raw of v.slice(0, 2000)) {
+    const h = rec(raw);
+    const lines = Array.isArray(h.lines) ? h.lines : [];
+    let at = num(h.newStart) ?? 1;
+    for (const l of lines) {
+      if (typeof l !== "string") continue;
+      if (l.startsWith("+")) added++;
+      else if (l.startsWith("-")) removed++;
+      if (line === undefined && (l.startsWith("+") || l.startsWith("-"))) line = at;
+      // Removed lines are not in the new file: they do not move the count along.
+      if (!l.startsWith("-") && !l.startsWith("\\")) at++;
+    }
+  }
+  return { added, removed, line: Math.max(1, line ?? 1) };
+}
 
 const PLAN_NOTE =
   "Plan only for this message: do not change files or run commands. Read what you need, then reply with a short, concrete plan the user can approve: what you will build, in which files, in what order, and anything you need from them.";

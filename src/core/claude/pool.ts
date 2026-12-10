@@ -27,7 +27,14 @@ export class ClaudePool {
   constructor(
     private readonly factory: Factory,
     private readonly log: (line: string) => void = () => undefined,
+    /** Called with each process as it is started. */
+    private readonly started: (kind: Kind, proc: ClaudeProcess) => void = () => undefined,
   ) {}
+
+  /** A booted process of this kind that nobody has taken yet, left where it is. */
+  peek(kind: Kind): ClaudeProcess | undefined {
+    return (this.spares.get(kind) ?? []).find((s) => !s.proc.exited)?.proc;
+  }
 
   /** Boots spares ahead of need. Safe to call often. */
   warm(kinds: Kind[] = ["quick", "full", "chat"]): void {
@@ -74,6 +81,7 @@ export class ClaudePool {
       const list = this.spares.get(kind);
       if (list) this.spares.set(kind, list.filter((s) => s.proc !== proc));
     });
+    this.started(kind, proc);
     return { proc, tag };
   }
 }

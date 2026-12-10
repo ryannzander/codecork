@@ -134,4 +134,11 @@ export class AppEditor implements EditorPort {
   status(text: string | null): void {
     this.emit("status", { text });
   }
+
+  /** The CLI's own tools wrote the file: disk is the truth now, and the code pane hears about it like any other edit. */
+  changed(file: string, line: number, lines: number, created?: boolean): void {
+    if (!this.abs(file)) return;
+    this.dirty.delete(file);
+    this.emit("changed", { file, line, lines, label: "Claude", ...(created ? { created: true } : {}) });
+  }
 }

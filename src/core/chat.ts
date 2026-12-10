@@ -5,7 +5,7 @@
 
 import type { Effort, Permission } from "./models";
 
-export type ToolKind = "read" | "search" | "edit" | "create" | "open" | "diff" | "setup" | "run" | "web" | "agent";
+export type ToolKind = "read" | "search" | "edit" | "create" | "open" | "diff" | "setup" | "run" | "web" | "agent" | "skill" | "tool";
 
 export interface TextBlock {
   type: "text";
@@ -53,9 +53,50 @@ export interface AskBlock {
   state: AskState;
   /** Offered as "Always allow …" for this project, e.g. `npm install`. */
   rule?: string;
+  /** The helper that is asking, when it is not the main agent. */
+  from?: string;
 }
 
-export type Block = TextBlock | ToolBlock | TodoBlock | AskBlock;
+export type SubagentState = "running" | "done" | "failed" | "stopped";
+
+/** Most steps one helper keeps; older ones are counted in `earlier`. */
+export const MAX_SUBAGENT_BLOCKS = 200;
+
+/** A helper the agent started for part of the work, with its own steps inside. */
+export interface SubagentBlock {
+  type: "agent";
+  /** The tool-use id that started it; its steps name this id as their parent. */
+  id: string;
+  /** Which kind of helper, e.g. "Explore" or one of the user's own agents. */
+  name: string;
+  /** What it was asked to do, in a few words. */
+  label: string;
+  state: SubagentState;
+  blocks: (TextBlock | ToolBlock)[];
+  /** What it is doing right now, as the CLI describes it. */
+  doing?: string;
+  ms?: number;
+  tokens?: number;
+  /** How many tools it has used. */
+  tools?: number;
+  /** Steps dropped from the start of `blocks` to keep it small. */
+  earlier?: number;
+}
+
+export type MarkKind = "cleared" | "compacting" | "compacted" | "failed";
+
+/** A line across the thread: the conversation was cleared or summarised here ("failed": a summary that did not work). */
+export interface MarkBlock {
+  type: "mark";
+  id: string;
+  mark: MarkKind;
+  /** e.g. "184k → 9k tokens". */
+  detail?: string;
+  /** The CLI summarised by itself because the window was filling up; nobody asked. */
+  auto?: boolean;
+}
+
+export type Block = TextBlock | ToolBlock | TodoBlock | AskBlock | SubagentBlock | MarkBlock;
 
 /** Where the chat's context window stands after the latest reply. */
 export interface Usage {
@@ -114,29 +155,39 @@ export interface Chat {
   model?: string;
   effort?: Effort;
   permission?: Permission;
-  /** The CLI's session id, for picking the conversation back up after a restart. */
+  /** The CLI's session id, for picking the conversation back up after a restart. Empty once the chat was cleared. */
   session?: string;
   usage?: Usage;
   /** Set when the chat runs as a cloud session. */
   cloud?: { url: string };
 }
 
+export type ToolPatch = Partial<Pick<ToolBlock, "running" | "output" | "error" | "label" | "kind" | "file" | "line" | "added" | "removed">>;
+export type SubagentPatch = Partial<Pick<SubagentBlock, "state" | "doing" | "ms" | "tokens" | "tools" | "name" | "label">>;
+
 export type ChatEvent =
   | { type: "user"; chat: string; item: UserItem }
   | { type: "start"; chat: string; turn: string }
   | { type: "delta"; chat: string; turn: string; text: string }
-  | { type: "text"; chat: string; turn: string; text: string }
-  | { type: "tool"; chat: string; turn: string; block: ToolBlock }
+  /** `parent` names the helper that said or did it; without one it is the main agent. */
+  | { type: "text"; chat: string; turn: string; text: string; parent?: string }
+  | { type: "tool"; chat: string; turn: string; block: ToolBlock; parent?: string }
   | { type: "end"; chat: string; turn: string; state: TurnState; detail?: string; ms?: number; undoable?: boolean }
   | { type: "undone"; chat: string; turn: string }
   | { type: "title"; chat: string; title: string }
-  /** Updates the tool row with this id: its output arrived, or it finished. */
-  | { type: "patch"; chat: string; turn: string; id: string; patch: Partial<Pick<ToolBlock, "running" | "output" | "error" | "label">> }
+  /** Updates the tool row with this id, wherever it is: its output arrived, or it finished. */
+  | { type: "patch"; chat: string; turn: string; id: string; patch: ToolPatch }
   | { type: "todo"; chat: string; turn: string; items: TodoBlock["items"] }
   | { type: "ask"; chat: string; turn: string; block: AskBlock }
   | { type: "answer"; chat: string; turn: string; id: string; state: AskState }
   | { type: "usage"; chat: string; usage: Usage }
-  | { type: "config"; chat: string; model?: string; effort?: Effort; permission?: Permission; session?: string; cloud?: { url: string } };
+  | { type: "config"; chat: string; model?: string; effort?: Effort; permission?: Permission; session?: string; cloud?: { url: string } }
+  /** A helper started. */
+  | { type: "agent"; chat: string; turn: string; block: SubagentBlock }
+  /** News about the helper with this id: progress, or how it ended. */
+  | { type: "agent-patch"; chat: string; turn: string; id: string; patch: SubagentPatch }
+  /** A line across the thread; one with the same id replaces the earlier one. */
+  | { type: "mark"; chat: string; turn: string; block: MarkBlock };
 
 export function newChat(id: string, now = Date.now()): Chat {
   return { id, title: "New chat", createdAt: now, updatedAt: now, items: [] };
@@ -148,6 +199,58 @@ function turn(chat: Chat, id: string): AgentItem | undefined {
     if (item.kind === "agent" && item.id === id) return item;
   }
   return undefined;
+}
+
+function helper(item: AgentItem, id: string): SubagentBlock | undefined {
+  for (const b of item.blocks) if (b.type === "agent" && b.id === id) return b;
+  return undefined;
+}
+
+/** The tool row with this id, in the turn itself or inside one of its helpers. */
+function row(item: AgentItem, id: string): ToolBlock | undefined {
+  for (const b of item.blocks) {
+    if (b.type === "tool" && b.id === id) return b;
+    if (b.type === "agent") {
+      const inner = b.blocks.find((n) => n.type === "tool" && n.id === id);
+      if (inner?.type === "tool") return inner;
+    }
+  }
+  return undefined;
+}
+
+function nest(into: SubagentBlock, block: TextBlock | ToolBlock): void {
+  into.blocks.push(block);
+  // A helper can take hundreds of steps; the thread is stored and drawn whole, so only the latest are kept.
+  const over = into.blocks.length - MAX_SUBAGENT_BLOCKS;
+  if (over > 0) {
+    into.blocks.splice(0, over);
+    into.earlier = (into.earlier ?? 0) + over;
+  }
+}
+
+/**
+ * Puts a turn's blocks at rest: nothing streaming, running or waiting.
+ * Used when a turn ends, and when a stored chat is loaded with nothing running.
+ */
+export function settleBlocks(item: AgentItem): void {
+  // A summary that never finished leaves no line behind. Removed in place: whoever holds the list keeps seeing the turn's blocks.
+  for (let i = item.blocks.length - 1; i >= 0; i--) {
+    const b = item.blocks[i]!;
+    if (b.type === "mark" && b.mark === "compacting") item.blocks.splice(i, 1);
+  }
+  for (const b of item.blocks) {
+    if (b.type === "text") delete b.streaming;
+    if (b.type === "tool") delete b.running;
+    if (b.type === "ask" && b.state === "pending") b.state = "denied";
+    if (b.type === "agent") {
+      if (b.state === "running") b.state = "stopped";
+      delete b.doing;
+      for (const n of b.blocks) {
+        if (n.type === "text") delete n.streaming;
+        else delete n.running;
+      }
+    }
+  }
 }
 
 /** Mutates `chat` in place. Events for another chat or an unknown turn are ignored. */
@@ -193,7 +296,14 @@ export function applyEvent(chat: Chat, e: ChatEvent, now = Date.now()): void {
       if (last?.type === "text" && last.streaming) last.text += e.text;
       else item.blocks.push({ type: "text", text: e.text, streaming: true });
       break;
-    case "text":
+    case "text": {
+      if (e.parent !== undefined) {
+        // A helper's words go inside its block; with no such helper they are dropped rather than shown as the agent's own.
+        const into = helper(item, e.parent);
+        const tail = into?.blocks[into.blocks.length - 1];
+        if (into && !(tail?.type === "text" && tail.text === e.text)) nest(into, { type: "text", text: e.text });
+        break;
+      }
       // The finished block replaces whatever was streamed for it.
       if (last?.type === "text" && last.streaming) {
         last.text = e.text;
@@ -202,14 +312,21 @@ export function applyEvent(chat: Chat, e: ChatEvent, now = Date.now()): void {
         item.blocks.push({ type: "text", text: e.text });
       }
       break;
-    case "tool":
+    }
+    case "tool": {
+      if (e.parent !== undefined) {
+        const into = helper(item, e.parent);
+        if (into) nest(into, { ...e.block });
+        break;
+      }
       if (last?.type === "text") delete last.streaming;
       // A copy: the row is patched later, and the event may be held by whoever sent it.
       item.blocks.push({ ...e.block });
       break;
+    }
     case "patch": {
-      const row = item.blocks.find((b) => b.type === "tool" && b.id === e.id);
-      if (row) Object.assign(row, e.patch);
+      const found = row(item, e.id);
+      if (found) Object.assign(found, e.patch);
       break;
     }
     case "todo": {
@@ -229,13 +346,35 @@ export function applyEvent(chat: Chat, e: ChatEvent, now = Date.now()): void {
       if (ask?.type === "ask") ask.state = e.state;
       break;
     }
-    case "end":
-      for (const b of item.blocks) {
-        if (b.type === "text") delete b.streaming;
-        // Nothing is still running or waiting once the turn is over.
-        if (b.type === "tool") delete b.running;
-        if (b.type === "ask" && b.state === "pending") b.state = "denied";
+    case "agent":
+      if (helper(item, e.block.id)) break;
+      if (last?.type === "text") delete last.streaming;
+      item.blocks.push({ ...e.block, blocks: e.block.blocks.map((b) => ({ ...b })) });
+      break;
+    case "agent-patch": {
+      const found = helper(item, e.id);
+      // A helper that is over stays over: a late progress line must not bring it back.
+      if (!found || found.state !== "running") break;
+      // Only what the news names changes: a field it leaves out keeps what was known.
+      for (const [key, value] of Object.entries(e.patch)) if (value !== undefined) (found as unknown as Record<string, unknown>)[key] = value;
+      if (found.state !== "running") {
+        delete found.doing;
+        for (const n of found.blocks) {
+          if (n.type === "text") delete n.streaming;
+          else delete n.running;
+        }
       }
+      break;
+    }
+    case "mark": {
+      const at = item.blocks.findIndex((b) => b.type === "mark" && b.id === e.block.id);
+      if (last?.type === "text") delete last.streaming;
+      if (at >= 0) item.blocks[at] = { ...e.block };
+      else item.blocks.push({ ...e.block });
+      break;
+    }
+    case "end":
+      settleBlocks(item);
       item.state = e.state;
       item.detail = e.detail;
       item.ms = e.ms;
@@ -253,18 +392,41 @@ export function titleFrom(text: string): string {
   return `${cut.slice(0, space > 20 ? space : 42)}…`;
 }
 
+/** Where the conversation the agent still knows begins: just after the last time it was cleared. */
+export function clearedAt(chat: Chat): number {
+  for (let i = chat.items.length - 1; i >= 0; i--) {
+    const item = chat.items[i]!;
+    if (item.kind === "agent" && item.blocks.some((b) => b.type === "mark" && b.mark === "cleared")) return i + 1;
+  }
+  return 0;
+}
+
+/** Files a turn changed, its helpers' changes included. */
+function changed(item: AgentItem): string[] {
+  const files = new Set<string>();
+  const take = (b: Block): void => {
+    if (b.type === "tool" && (b.kind === "edit" || b.kind === "create") && b.file) files.add(b.file);
+  };
+  for (const b of item.blocks) {
+    take(b);
+    if (b.type === "agent") b.blocks.forEach(take);
+  }
+  return [...files];
+}
+
 /**
  * Earlier turns as plain text, for a fresh Claude process that has to pick a
- * conversation back up (after a window reload, or after Stop).
+ * conversation back up (after a window reload, or after Stop). Nothing from
+ * before the chat was last cleared is included: that was the point of clearing.
  */
 export function transcript(chat: Chat, cap = 6000): string {
   const lines: string[] = [];
-  for (const item of chat.items) {
+  for (const item of chat.items.slice(clearedAt(chat))) {
     if (item.kind === "user") {
       lines.push(`User${item.circle ? ` (circled ${item.circle.label})` : ""}: ${item.text}`);
     } else {
       const text = item.blocks.map((b) => (b.type === "text" ? b.text : "")).filter(Boolean).join("\n");
-      const files = [...new Set(item.blocks.flatMap((b) => (b.type === "tool" && (b.kind === "edit" || b.kind === "create") && b.file ? [b.file] : [])))];
+      const files = changed(item);
       const note = item.undone ? " (the user undid these changes)" : "";
       if (text || files.length) lines.push(`You: ${text}${files.length ? `\n[changed: ${files.join(", ")}]${note}` : ""}`);
     }

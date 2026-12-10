@@ -306,6 +306,9 @@ export class App {
         this.pushState();
       },
       journal: (e) => this.journal(session, e),
+      capabilities: (caps) => {
+        if (this.current === dir) this.push("claude", "capabilities", caps);
+      },
     });
     const session: Session = {
       root: dir,
@@ -443,10 +446,19 @@ export class App {
         this.emit(s, { type: "delta", chat, turn: e.turn, text: e.text });
         break;
       case "text":
-        this.emit(s, { type: "text", chat, turn: e.turn, text: e.text });
+        this.emit(s, { type: "text", chat, turn: e.turn, text: e.text, parent: e.parent });
         break;
       case "tool":
-        this.emit(s, { type: "tool", chat, turn: e.turn, block: e.block });
+        this.emit(s, { type: "tool", chat, turn: e.turn, block: e.block, parent: e.parent });
+        break;
+      case "agent":
+        this.emit(s, { type: "agent", chat, turn: e.turn, block: e.block });
+        break;
+      case "agent-patch":
+        this.emit(s, { type: "agent-patch", chat, turn: e.turn, id: e.id, patch: e.patch });
+        break;
+      case "mark":
+        this.emit(s, { type: "mark", chat, turn: e.turn, block: e.block });
         break;
       case "patch":
         this.emit(s, { type: "patch", chat, turn: e.turn, id: e.id, patch: e.patch });
@@ -907,6 +919,8 @@ export function toMarkdown(chat: Chat): string {
       else if (b.type === "tool") out.push(`- ${b.label}${b.file && !b.label.includes(b.file) ? ` \`${b.file}\`` : ""}${b.added || b.removed ? ` (+${b.added ?? 0} −${b.removed ?? 0})` : ""}`);
       else if (b.type === "todo") out.push(...b.items.map((t) => `- [${t.status === "done" ? "x" : " "}] ${t.text}`), "");
       else if (b.type === "ask") out.push(`- ${b.title}: \`${b.detail}\` (${b.state})`);
+      else if (b.type === "agent") out.push(`- ${b.name}: ${b.label} (${b.state})`);
+      else if (b.type === "mark" && b.mark !== "compacting") out.push("", `*${b.mark === "cleared" ? "Context cleared" : b.mark === "compacted" ? `Conversation summarised${b.detail ? ` (${b.detail})` : ""}` : "Could not summarise the conversation"}*`, "");
     }
     if (item.state === "failed" && item.detail) out.push("", `> ${item.detail}`);
     out.push("");

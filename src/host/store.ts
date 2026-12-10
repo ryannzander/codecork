@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { applyEvent, newChat, type Chat, type ChatEvent, type Item } from "../core/chat";
+import { applyEvent, newChat, settleBlocks, type Chat, type ChatEvent, type Item } from "../core/chat";
 import { JsonFile } from "./disk";
 
 const MAX_CHATS = 60;
@@ -56,11 +56,7 @@ export function settle(chat: Chat): Chat {
     if (item.state === "running") item.state = "stopped";
     // The undo stack lives in memory and did not survive.
     item.undoable = false;
-    for (const b of item.blocks) {
-      if (b.type === "text") delete b.streaming;
-      if (b.type === "tool") delete b.running;
-      if (b.type === "ask" && b.state === "pending") b.state = "denied";
-    }
+    settleBlocks(item);
   }
   return chat;
 }
@@ -83,6 +79,15 @@ function validBlock(b: unknown): boolean {
       return Array.isArray(block.items) && block.items.every((t) => !!t && typeof t === "object" && typeof (t as { text?: unknown }).text === "string");
     case "ask":
       return typeof block.id === "string" && typeof block.title === "string" && typeof block.detail === "string";
+    case "agent": {
+      // A helper holds steps of its own; a bad one among them is dropped the same way.
+      if (typeof block.id !== "string" || typeof block.name !== "string" || typeof block.label !== "string" || !Array.isArray(block.blocks)) return false;
+      block.blocks = block.blocks.filter((n) => validBlock(n) && ((n as { type: unknown }).type === "text" || (n as { type: unknown }).type === "tool"));
+      if (block.state !== "done" && block.state !== "failed" && block.state !== "running") block.state = "stopped";
+      return true;
+    }
+    case "mark":
+      return typeof block.id === "string" && (block.mark === "cleared" || block.mark === "compacting" || block.mark === "compacted" || block.mark === "failed");
     default:
       return false;
   }

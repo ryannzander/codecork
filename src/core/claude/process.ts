@@ -19,14 +19,22 @@ export interface ClaudeOptions {
   systemPrompt?: string;
   /** Added to Claude Code's own system prompt (full path). */
   appendSystemPrompt?: string;
-  /** Built-in tools to expose: "" for none, or e.g. "Read,Grep,Glob". */
-  tools: string;
+  /** Built-in tools to expose: "" for none, or e.g. "Read,Grep,Glob". Unset: every tool the CLI has (a full session). */
+  tools?: string;
   allowedTools?: string[];
   /** Permission rules that are refused whatever else is allowed, e.g. `Read(./.env)`. */
   disallowedTools?: string[];
-  /** MCP servers; only these are loaded. */
+  /** MCP servers; only these are loaded, unless `userMcp` is set. */
   mcp?: Record<string, { type: "http"; url: string; headers?: Record<string, string> }>;
-  /** Which settings files the CLI reads: "" for none, "project" for CLAUDE.md and project settings. */
+  /** Also load the MCP servers the user has set up for Claude Code (their settings, their plugins, the project's .mcp.json). */
+  userMcp?: boolean;
+  /** Keep skills and slash commands. Off for the preview's tasks, which must not be steered by either. */
+  slashCommands?: boolean;
+  /** What a subagent writes arrives as messages tagged with the Agent call it belongs to. */
+  subagentText?: boolean;
+  /** Settings read after the user's and the project's own, so they win, e.g. `{ permissions: { defaultMode: "default" } }`. */
+  settings?: Record<string, unknown>;
+  /** Which settings files the CLI reads: "" for none, "project" for CLAUDE.md and project settings, "user,project,local" for everything Claude Code itself reads. */
   settingSources?: string;
   effort?: "low" | "medium" | "high" | "xhigh" | "max";
   /** Keep the session on disk so `resume` can pick it up later. Off for one-shot tasks. */
@@ -58,6 +66,10 @@ export interface ClaudeMessage {
   message?: { content?: AssistantBlock[] | ResultBlock[]; usage?: TokenUsage; model?: string };
   usage?: TokenUsage;
   modelUsage?: Record<string, { contextWindow?: number; costUSD?: number }>;
+  /** Set on what a subagent says and does: the id of the Agent (or Task) call that started it. */
+  parent_tool_use_id?: string | null;
+  /** Beside a tool result: what the tool did, as data (for Edit and Write, the file as it was before). */
+  tool_use_result?: unknown;
   [key: string]: unknown;
 }
 
@@ -86,6 +98,13 @@ interface Events {
   exit: [code: number | null, stderr: string];
 }
 
+/** A question put to the CLI itself (not to the model) that is waiting for its answer. */
+interface Pending {
+  resolve: (value: unknown) => void;
+  reject: (err: Error) => void;
+  timer: NodeJS.Timeout;
+}
+
 let seq = 0;
 
 export class ClaudeProcess extends EventEmitter<Events> {
@@ -95,6 +114,8 @@ export class ClaudeProcess extends EventEmitter<Events> {
   private buffer = "";
   private stderr = "";
   private files: string[] = [];
+  private readonly pending = new Map<string, Pending>();
+  private asked = 0;
   exited = false;
   /** Resolves when the CLI has booted and is waiting for input. */
   readonly ready: Promise<void>;
@@ -162,10 +183,10 @@ export class ClaudeProcess extends EventEmitter<Events> {
       "--verbose",
       "--model", o.model,
       ...(o.persist ? [] : ["--no-session-persistence"]),
-      "--disable-slash-commands",
-      "--strict-mcp-config",
+      ...(o.slashCommands ? [] : ["--disable-slash-commands"]),
+      ...(o.userMcp ? [] : ["--strict-mcp-config"]),
       "--setting-sources", o.settingSources ?? "",
-      "--tools", o.tools,
+      ...(o.tools === undefined ? [] : ["--tools", o.tools]),
     ];
     if (o.systemPrompt !== undefined) args.push("--system-prompt-file", file("system.txt", o.systemPrompt));
     if (o.appendSystemPrompt !== undefined) args.push("--append-system-prompt-file", file("append.txt", o.appendSystemPrompt));
@@ -176,6 +197,9 @@ export class ClaudeProcess extends EventEmitter<Events> {
     if (o.resume) args.push("--resume", o.resume);
     if (o.permissionTool) args.push("--permission-prompt-tool", o.permissionTool);
     if (o.partialMessages) args.push("--include-partial-messages");
+    if (o.subagentText) args.push("--forward-subagent-text");
+    // As a file: JSON does not survive a Windows shell's quoting.
+    if (o.settings) args.push("--settings", file("settings.json", JSON.stringify(o.settings)));
     // On Windows an empty argument vanishes under shell quoting; spell it out.
     return process.platform === "win32" ? args.map((a) => (a === "" ? '""' : /\s/.test(a) ? `"${a}"` : a)) : args;
   }
@@ -183,6 +207,37 @@ export class ClaudeProcess extends EventEmitter<Events> {
   send(content: ContentBlock[]): void {
     if (this.exited) throw new Error("claude process has exited");
     this.child.stdin.write(`${JSON.stringify({ type: "user", message: { role: "user", content } })}\n`);
+  }
+
+  /**
+   * Asks the CLI itself something over the same pipe: `initialize` for the commands, skills and agents it offers,
+   * `mcp_status` for its MCP servers. The model never sees these. Rejects when the CLI does not answer.
+   */
+  request<T = Record<string, unknown>>(request: Record<string, unknown>, timeout = 20_000): Promise<T> {
+    if (this.exited) return Promise.reject(new Error("claude process has exited"));
+    const id = `codecork-${this.id}-${++this.asked}`;
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error("Claude did not answer in time"));
+      }, timeout);
+      this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, timer });
+      this.child.stdin.write(`${JSON.stringify({ type: "control_request", request_id: id, request })}\n`);
+    });
+  }
+
+  /** An answer to `request`. Returns false for a message that is not one. */
+  private answered(msg: ClaudeMessage): boolean {
+    if (msg.type !== "control_response") return false;
+    const r = msg.response as { request_id?: unknown; subtype?: unknown; response?: unknown; error?: unknown } | undefined;
+    const id = typeof r?.request_id === "string" ? r.request_id : "";
+    const waiting = this.pending.get(id);
+    if (!waiting) return true;
+    this.pending.delete(id);
+    clearTimeout(waiting.timer);
+    if (r?.subtype === "success") waiting.resolve(r.response ?? {});
+    else waiting.reject(new Error(typeof r?.error === "string" ? r.error : "Claude refused the request"));
+    return true;
   }
 
   kill(): void {
@@ -206,17 +261,26 @@ export class ClaudeProcess extends EventEmitter<Events> {
       const line = this.buffer.slice(0, nl).trim();
       this.buffer = this.buffer.slice(nl + 1);
       if (!line) continue;
+      let msg: ClaudeMessage;
       try {
-        this.emit("message", JSON.parse(line) as ClaudeMessage);
+        msg = JSON.parse(line) as ClaudeMessage;
       } catch {
         // Not JSON: a stray log line. Ignore it.
+        continue;
       }
+      if (!msg || typeof msg !== "object" || this.answered(msg)) continue;
+      this.emit("message", msg);
     }
   }
 
   private finish(code: number | null): void {
     if (this.exited) return;
     this.exited = true;
+    for (const waiting of this.pending.values()) {
+      clearTimeout(waiting.timer);
+      waiting.reject(new Error("claude process has exited"));
+    }
+    this.pending.clear();
     for (const f of this.files) fs.rm(f, { force: true }, () => undefined);
     this.emit("exit", code, this.stderr);
   }
