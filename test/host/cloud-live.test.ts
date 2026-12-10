@@ -404,10 +404,18 @@ describe.skipIf(WINDOWS)("a session as a chat", () => {
 
   it("types the agent's text out while it is being written", async () => {
     const r = make();
-    const id = elsewhere(r.world, { prompt: "Go", steps: [{ wait: 150 }, { stream: "Looking at the project first." }, { wait: 60_000 }] });
+    // The pretend cloud only types text out for a stream that is already open, so the writing starts well after
+    // the window began watching: on a busy machine, attaching alone can take a few hundred milliseconds.
+    const id = elsewhere(r.world, { prompt: "Go", steps: [{ wait: 1500 }, { stream: "Looking at the project first." }, { wait: 60_000 }] });
     await r.api.overview();
     fine(await r.api.watch(id));
-    await waitFor(() => said(chatOf(r, id), "Looking at the project first."), "the paragraph");
+    // Still looking, as an open tab is: the stream is kept past its first lease.
+    const looking = setInterval(() => void r.api.watch(id), 200);
+    try {
+      await waitFor(() => said(chatOf(r, id), "Looking at the project first."), "the paragraph");
+    } finally {
+      clearInterval(looking);
+    }
     expect(r.events.filter((e) => e.type === "delta").map((e) => (e.type === "delta" ? e.text : "")).join("")).toBe("Looking at the project first.");
     expect(turns(chatOf(r, id))[0]!.blocks).toEqual([{ type: "text", text: "Looking at the project first." }]);
   });
