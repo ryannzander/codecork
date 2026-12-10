@@ -368,6 +368,12 @@ const DEBOUNCE = 300;
 // Two paths are compared as folders, never as strings: git, the user and this service each spell them their own way.
 const sameReal = (a: string, b: string): boolean => places.same(a, b);
 const inside = (parent: string, child: string): boolean => places.inside(parent, child);
+/**
+ * True while the folder at `top` still is a working tree. A worktree deleted under a running dev server can
+ * leave a folder with a few freshly written files in it and nothing of the checkout, and on Windows one deleted
+ * while a program works in it leaves its empty folder: both count as gone.
+ */
+const holds = (top: string): boolean => fs.existsSync(path.join(top, ".git"));
 /** A listed working tree as git itself wrote it, for handing back to git. */
 const said = (w: ListedWorktree): string => w.said ?? w.top;
 const home = (p: string): string => p.replace(/^~(?=$|[\\/])/, os.homedir());
@@ -463,7 +469,8 @@ export function worktreesService(app: App): Service {
       .map((w) => ({ ...w, top: sameReal(w.top, top) ? top : (mine.find((k) => sameReal(k.link.top, w.top))?.link.top ?? places.canon(w.top)), said: w.top }));
     await Promise.all(
       family.listed.map(async (w) => {
-        if (w.prunable || !fs.existsSync(w.top)) return;
+        // Git can only be asked about one in a folder that still holds its checkout.
+        if (w.prunable || !holds(w.top)) return;
         const own = sameReal(w.top, top);
         const mineHere = own ? undefined : mine.find((k) => sameReal(k.link.top, w.top));
         family.facts.set(w.top, await factsOf(own ? root : (mineHere?.path ?? sessionDir(family, w.top)), mineHere?.link.base));
@@ -553,12 +560,6 @@ export function worktreesService(app: App): Service {
       return null;
     }
   };
-
-  /**
-   * True while the folder at `top` still is a working tree. A worktree deleted under a running dev server can
-   * leave a folder with a few freshly written files in it and nothing of the checkout: that counts as gone.
-   */
-  const holds = (top: string): boolean => fs.existsSync(path.join(top, ".git"));
 
   const summarize = (root: string, cur: string): WorktreesState => {
     const family = families.get(root);
@@ -790,7 +791,7 @@ export function worktreesService(app: App): Service {
       const m = /^(-|\d+)\t(-|\d+)\t([\s\S]+)$/.exec(record);
       if (m) files.push({ path: m[3]!, added: Number(m[1]) || 0, removed: Number(m[2]) || 0, ...(m[1] === "-" ? { binary: true } : {}) });
     }
-    const where = fam.listed.find((w) => w.branch === into && !w.prunable && fs.existsSync(w.top));
+    const where = fam.listed.find((w) => w.branch === into && !w.prunable && holds(w.top));
     const predicted = Number(count.trim()) > 0 ? await predict(fam.root, into, branch) : { conflicts: [], tree: "" };
     return {
       branch,
@@ -977,7 +978,7 @@ export function worktreesService(app: App): Service {
       if (clash) return { ok: false, ...(clash.kind === "same" ? { exists: true } : {}), problem: clashWords(clash) };
       const folder = folderFor(fam, branch);
       if (!(await exists(fam.root, `refs/heads/${branch}`))) return { ok: true, folder };
-      const open = fam.listed.find((w) => w.branch === branch && !w.prunable && fs.existsSync(w.top));
+      const open = fam.listed.find((w) => w.branch === branch && !w.prunable && holds(w.top));
       if (open) return { ok: false, exists: true, problem: sameReal(open.top, fam.top) ? `${branch} is the branch the project itself is on` : `${branch} is already open in another worktree` };
       return { ok: true, exists: true, folder };
     },

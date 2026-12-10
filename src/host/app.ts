@@ -244,10 +244,19 @@ export class App {
     return this.sessions.get(dir);
   }
 
-  /** Stops everything running for a folder that is not the open one (before its worktree is removed). */
+  /**
+   * Stops everything running for a folder that is not the open one (before its worktree is removed), and waits
+   * until the agents that worked there have really ended, also when the session was closed a moment ago: on
+   * Windows the folder cannot be moved or deleted before that.
+   */
   async endSession(dir: string): Promise<void> {
-    if (dir !== this.current) await this.disposeSession(dir);
+    if (dir === this.current) return;
+    await this.disposeSession(dir);
+    await this.leaving.get(dir);
   }
+
+  /** Folders whose session was closed and whose agent processes are still on their way out. */
+  private readonly leaving = new Map<string, Promise<void>>();
 
   /** Where a folder's always-allowed commands are kept: a worktree shares its project's, so nothing is asked twice. */
   private rulesHome(dir: string): string {
@@ -549,7 +558,13 @@ export class App {
     this.hooks.emit("session-closed", dir);
     s.chats.flush();
     s.tasks.dispose();
-    await Promise.all([s.proxy.stop(), s.dev?.stop()]).catch(() => undefined);
+    const stopped = Promise.all([s.proxy.stop(), s.dev?.stop()]).catch(() => undefined);
+    // Closing does not wait for the agents to be gone; `endSession` does, whoever closed the session.
+    const left = Promise.all([stopped, s.tasks.gone()]).then(() => {
+      if (this.leaving.get(dir) === left) this.leaving.delete(dir);
+    });
+    this.leaving.set(dir, left);
+    await stopped;
   }
 
   /** Closes background projects that have nothing running. */

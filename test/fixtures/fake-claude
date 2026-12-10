@@ -37,7 +37,8 @@ const note = (event) => {
     /* the test's folder is gone: it has stopped listening */
   }
 };
-note({ event: "start", args, cwd: process.cwd(), session, model });
+// `at` lets a test tell this process from a later one that was given the same number (Windows reuses them at once).
+note({ event: "start", at: Date.now(), args, cwd: process.cwd(), session, model });
 process.on("exit", (code) => note({ event: "exit", code }));
 
 const out = (obj) => process.stdout.write(JSON.stringify(obj) + "\n");

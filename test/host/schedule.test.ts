@@ -13,7 +13,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { newChat } from "../../src/core/chat";
 import type { RunRequest } from "../../src/host/app";
 import { GRACE, HEARTBEAT, LIMITS, MAX_PARALLEL, MAX_TASKS, Scheduler, START_DELAY, type Clock, type ScheduleApi, type ScheduleNotice, type TaskRun, type TaskView } from "../../src/host/services/schedule";
-import { alive, FakeLog, makeProject, script, tmp, waitFor } from "../fixtures/harness";
+import { alive, FakeLog, makeProject, remove, script, tmp, waitFor } from "../fixtures/harness";
 import { TestHost } from "../fixtures/host";
 import { fc } from "../fixtures/prop";
 
@@ -621,7 +621,10 @@ describe("when something is gone", () => {
     await waitFor(() => (r.host.app as unknown as { sessions: Map<string, unknown> }).sessions.size === 0, "the closed project to be let go");
     const s = stub(r);
     const task = make(r, { schedule: { kind: "hours", every: 1, minute: 0 } });
-    fs.rmSync(r.project, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+    // Closing told the project's agents to stop; on Windows the folder cannot go until they have, a moment later.
+    // (`fs.rmSync` does not wait for that whatever it is told about retries: it tries the folder itself first
+    // and gives up when that is refused.)
+    await remove(r.project);
     expect(r.api.list().tasks[0]!.problem).toBe("The project's folder is missing.");
     r.clock.advance(3 * HOUR);
     expect(s.started).toEqual([]);
