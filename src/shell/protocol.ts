@@ -124,6 +124,8 @@ export interface AppApi {
   restartPreview(): Promise<void>;
   setDevServer(url: string): Promise<void>;
   openExternal(target: string): void;
+  /** Opens the project in another editor ("vscode", "cursor", "zed", "windsurf") or its folder ("folder"). */
+  openIn(editor: string): Promise<{ ok: true } | { error: string }>;
   reveal(file: string): void;
   settings(patch: Partial<AppSettings>): void;
   removeRule(rule: string): void;

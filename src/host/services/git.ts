@@ -556,16 +556,16 @@ export function gitService(app: App): Service {
   });
 
   /** How many lines an untracked text file has, for the "+12" next to its name. */
-  const countLines = async (full: string): Promise<{ added: number; binary: boolean } | null> => {
+  const countLines = async (full: string): Promise<{ added: number; removed: number; binary: boolean } | null> => {
     try {
       const stat = await fsp.stat(full);
       if (!stat.isFile() || stat.size > 512 * 1024) return null;
       const buf = await fsp.readFile(full);
-      if (buf.includes(0)) return { added: 0, binary: true };
+      if (buf.includes(0)) return { added: 0, removed: 0, binary: true };
       let lines = 0;
       for (const byte of buf) if (byte === 10) lines++;
       if (buf.length && buf[buf.length - 1] !== 10) lines++;
-      return { added: lines, binary: false };
+      return { added: lines, removed: 0, binary: false };
     } catch {
       return null;
     }
@@ -610,7 +610,7 @@ export function gitService(app: App): Service {
       const n = f.status === "untracked" ? (budget-- > 0 ? await countLines(path.join(dir, f.path)) : null) : (f.staged ? staged : unstaged).get(f.path);
       if (!n) continue;
       f.added = n.added;
-      if ("removed" in n) f.removed = n.removed;
+      f.removed = n.removed;
       if (n.binary) f.binary = true;
     }
 

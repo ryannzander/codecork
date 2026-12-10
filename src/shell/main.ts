@@ -16,7 +16,7 @@ import { lazyPane, registerPane } from "./panes";
 import { chatPane } from "./panes/chat";
 import { previewPane } from "./panes/preview";
 import { createRail, railOpen, setRail } from "./rail";
-import { app, call, chatEvent, connect, connection } from "./rpc";
+import { app, call, chatEvent, connect, connection, on } from "./rpc";
 import { openSettings } from "./settings";
 import { changed, getChat, state } from "./store";
 import { createTitlebar } from "./titlebar";
@@ -58,6 +58,17 @@ register(
   { id: "project.close", title: "Close this project", group: "Project", when: () => !!state.project, run: () => void app.closeProject() },
   { id: "preview.restart", title: "Restart the dev server", group: "Preview", when: () => !!state.project, run: () => void app.restartPreview() },
   { id: "preview.external", title: "Open the preview in your browser", group: "Preview", when: () => !!state.project, run: () => void app.openExternal("/") },
+  ...(["vscode", "cursor", "zed", "windsurf"] as const).map((editor) => ({
+    id: `project.openIn.${editor}`,
+    title: `Open this project in ${{ vscode: "VS Code", cursor: "Cursor", zed: "Zed", windsurf: "Windsurf" }[editor]}`,
+    group: "Project",
+    when: () => !!state.project && state.desktop,
+    run: () =>
+      void app.openIn(editor).then((r) => {
+        if ("error" in r) toast(r.error, { bad: true });
+      }),
+  })),
+  { id: "project.reveal", title: "Show this project's folder", group: "Project", when: () => !!state.project && state.desktop, run: () => void app.openIn("folder") },
   { id: "claude.restart", title: "Restart Claude", group: "App", run: () => void app.restartClaude() },
   {
     id: "theme.toggle",
@@ -138,6 +149,11 @@ window.addEventListener("dragover", (e) => e.preventDefault());
 window.addEventListener("drop", (e) => e.preventDefault());
 window.addEventListener("resize", () => dock.resized());
 
+// Served to a plain browser, the host has no system to hand links to.
+on<{ url: string }>("app", "open", ({ url }) => {
+  if (/^https?:\/\//i.test(url)) window.open(url, "_blank", "noopener");
+});
+
 connection.on((up) => document.documentElement.classList.toggle("offline", !up));
 changed.on((prev) => {
   if (prev.settings.theme !== state.settings.theme || prev.settings.fontSize !== state.settings.fontSize) applyTheme();
@@ -200,4 +216,3 @@ requestAnimationFrame(() => {
   document.documentElement.classList.add("ready");
 });
 void hint;
-void toast;

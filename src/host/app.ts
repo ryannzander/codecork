@@ -3,6 +3,7 @@
  * proxy and the dev server, wired together. It knows nothing about Electron or
  * HTTP; the server hands it calls and it hands back state and events.
  */
+import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -741,7 +742,39 @@ export class App {
         if (typeof target !== "string") return;
         const s = this.session();
         const url = /^https?:\/\//i.test(target) ? target : s ? s.proxy.origin + (target.startsWith("/") ? target : "/") : "";
-        if (url) this.opts.platform?.openExternal?.(url);
+        if (!url) return;
+        // In a browser there is no system to hand the link to: the window opens it itself.
+        if (this.opts.platform?.openExternal) this.opts.platform.openExternal(url);
+        else this.push("app", "open", { url });
+      },
+      openIn: async (editor) => {
+        const dir = this.root();
+        const known: Record<string, { bin: string; mac: string; name: string }> = {
+          vscode: { bin: "code", mac: "Visual Studio Code", name: "VS Code" },
+          cursor: { bin: "cursor", mac: "Cursor", name: "Cursor" },
+          zed: { bin: "zed", mac: "Zed", name: "Zed" },
+          windsurf: { bin: "windsurf", mac: "Windsurf", name: "Windsurf" },
+        };
+        if (editor === "folder") {
+          this.opts.platform?.reveal?.(dir);
+          return { ok: true as const };
+        }
+        const target = typeof editor === "string" && Object.prototype.hasOwnProperty.call(known, editor) ? known[editor]! : null;
+        if (!target) return { error: "Unknown editor" };
+        const run = (cmd: string, args: string[]): Promise<boolean> =>
+          new Promise((resolve) => {
+            // Windows installs these as .cmd shims, which only a shell can start.
+            const child = spawn(cmd, args, { stdio: "ignore", detached: true, shell: process.platform === "win32" });
+            child.once("error", () => resolve(false));
+            child.once("spawn", () => {
+              child.unref();
+              resolve(true);
+            });
+          });
+        if (await run(target.bin, [dir])) return { ok: true as const };
+        // On a Mac the command-line helper is often not installed even though the app is.
+        if (process.platform === "darwin" && (await run("open", ["-a", target.mac, dir]))) return { ok: true as const };
+        return { error: `Could not start ${target.name}. Is it installed?` };
       },
       reveal: (file) => {
         const s = this.session();

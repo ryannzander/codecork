@@ -1,145 +1,128 @@
 # CodeCork
 
-Describe an app, watch Claude build it beside a live preview, and select anything in the preview to change it. Code stays out of the way until you want it.
+Describe an app, watch Claude build it beside a live preview, and drag a box around anything in the preview to change it. Code, terminal and git are one keystroke away, and stay out of the way until you want them.
 
-A personal VS Code extension for Next.js (App Router) with Tailwind. It opens as a chat, not an editor. It drives the Claude Code CLI you are already logged in to; it needs no API key.
+CodeCork is a desktop app for macOS, Windows and Linux. It drives the Claude Code CLI you are already logged in to, so it needs no API key.
 
-Design: [PRD and technical design](https://claude.ai/artifact/2V7v9Rg4KqepgkUXxMy5iL).
+Design notes: [PRD and technical design](https://claude.ai/artifact/2V7v9Rg4KqepgkUXxMy5iL).
 
-## Requirements
+## Get it running
 
-- VS Code 1.96 or later, on macOS or Windows (Linux works too)
-- Node 20 or later, with npm, pnpm, yarn or bun
-- The Claude Code CLI on your `PATH`, logged in (`claude` then `/login`)
-
-## Install
+You need Node 20 or later and the Claude Code CLI on your `PATH`, logged in (`claude`, then `/login`).
 
 ```bash
-npm install
+git clone https://github.com/ryannzander/codecork.git
 ```
 
 ```bash
-npm run package
+cd codecork && npm install
 ```
 
 ```bash
-code --install-extension codecork-0.1.0.vsix
+npm run dev
 ```
 
-## Use
+`npm run dev` builds everything and opens the app. To make an installable app for the machine you are on (a `.dmg` on macOS, an installer on Windows, an AppImage and `.deb` on Linux), run:
 
-**Start from an idea.** Open VS Code with no folder. CodeCork opens on a single box: describe the app and press Enter. It creates a Next.js project in `~/CodeCork/<name>`, installs it, starts the dev server and builds what you described while you watch the preview.
+```bash
+npm run dist
+```
 
-**Or open an existing Next.js project.** CodeCork opens with the chat on the left and your running app on the right. It starts `next dev` itself on a free port.
+The result lands in `release/`. Every push also builds all three platforms on GitHub Actions (the **Build** workflow); the installers are attached to each run as artifacts.
 
-Then:
+The builds are not signed with a Developer ID yet. On macOS, open the app the first time with right-click → **Open**; if macOS says the app is damaged, clear the download flag:
 
-| You want to | Do this |
+```bash
+xattr -cr /Applications/CodeCork.app
+```
+
+## What it does
+
+**Start from an idea.** The home screen is one box: describe the app and press Enter. CodeCork creates a Next.js project in `~/CodeCork/<name>`, installs it, starts the dev server and builds what you described while you watch.
+
+**Or open any project.** Next.js (App Router) projects get the full experience. Other web projects work too: CodeCork runs their `dev` script, or you point it at a dev server you already have running.
+
+**Chat with an agent that does the work.** Each chat is its own Claude Code session with its own model, effort level and permissions. Run several at once in tabs. Messages you send while it is busy queue up. Every turn can be undone.
+
+**Select to edit.** Hold Alt (Option on macOS), drag a box around something in the preview, type the change, press Enter. Small visual changes land in a second or two; Cmd/Ctrl+Enter sends a bigger task.
+
+| | |
 | --- | --- |
-| Ask for a feature or a change | Type in the chat |
-| Change one thing you can see | Hold Alt (Option on macOS), drag a box around it in the preview (or Alt-click it), type the change, Enter |
-| See or hand-edit code | Click a file in the thread, or the `</>` button, or ask Claude to pull a file up |
-| Take a change back | **Undo** under that turn, or Cmd/Ctrl+Alt+Z for the latest |
-| Stop a turn | The stop button in the composer |
+| **Models** | Fable, Opus, Sonnet and Haiku, the older versions of each, and an effort level per chat (low to max, where the model has one) |
+| **Permissions** | Ask first, auto-approve safe commands, full access, or plan-only. "Always allow" remembers a command for the project |
+| **Context ring** | How full the context window is, with a breakdown of the last reply and the running cost |
+| **Plan** | The agent's checklist, updated as it works |
+| **Code** | A real editor with syntax colours, search and autosave; the agent's edits flash where they land |
+| **Changes** | Git status, diffs, stage, commit (with a drafted message), branches, push, pull, and a link to open a pull request |
+| **Terminal** | Real shells in tabs, in the project folder; they survive a window reload |
+| **Dev server log** | What the dev server printed, and a button to restart it |
+| **Voice** | Dictate into the message box. Speech is recognised on your computer; the first use downloads a small model |
+| **Cloud** | Hand a task to Claude Code in the cloud, see it in the sidebar, and pull it back into a local chat |
+| **Updates** | The app checks GitHub for a newer release and installs it when you say so |
 
-Selected changes are fast (a second or two for a style tweak) and appear in the same thread. In the popup, Enter sends a quick tweak and Cmd/Ctrl+Enter sends a full task.
+## Windows, tabs and keys
 
-The first time the home screen opens in a window with no folder, it asks once whether to hide VS Code's own chrome (activity bar, status bar, tabs) everywhere. Inside a project that quiet layout is applied as workspace settings. **CodeCork: Restore VS Code Layout** undoes it.
+Everything is a tab: chats, the preview, files, diffs, terminals. Drag a tab onto another tab strip to move it, or onto any edge of a pane to split there. Drag the line between two panes to resize. Double-click a tab strip to fill the window, middle-click a tab to close it.
 
-## Commands
+`Mod` is Cmd on macOS and Ctrl elsewhere.
 
-| Command | Keys |
+| Do this | Keys |
 | --- | --- |
-| CodeCork: Open | Cmd/Ctrl+Alt+P |
-| CodeCork: New Chat | Cmd/Ctrl+Alt+N |
-| CodeCork: Show or Hide Code | Cmd/Ctrl+Alt+C |
-| CodeCork: Undo Last Claude Change | Cmd/Ctrl+Alt+Z |
-| CodeCork: Restart Preview | |
-| CodeCork: Restart Claude Processes | |
-| CodeCork: Apply Quiet Layout / Restore VS Code Layout | |
-| CodeCork: Show Log | |
+| Find anything: files, chats, commands | Mod+K |
+| Run a command | Mod+Shift+P |
+| Go to a file | Mod+P |
+| New chat / new chat beside this one | Mod+N / Mod+Shift+N |
+| Jump to the message box | Mod+L |
+| Close the tab | Mod+W or Alt+W |
+| Next / previous tab | Ctrl+Tab / Ctrl+Shift+Tab |
+| Move focus to the pane on a side | Mod+Alt+Arrow |
+| Move the tab to a side | Mod+Alt+Shift+Arrow |
+| Split right / down | Mod+\ / Mod+Shift+\ |
+| Fill the window with this pane, and back | Mod+Shift+M |
+| Jump to pane 1–9 | Mod+1 … Mod+9 |
+| Preset layouts: chat, chat + preview, chat + preview + code | Mod+Alt+1 / 2 / 3 |
+| Preview / code / terminal | Mod+Shift+V / Mod+E / Mod+J |
+| New terminal | Mod+Shift+J |
+| Changes | Mod+Shift+G |
+| Sidebar | Mod+B |
+| Settings | Mod+, |
+| Allow / deny what the agent is asking | Mod+Shift+Y / Mod+Shift+U |
 
-## Settings
+The shortcuts keep working while the preview or a terminal has the keyboard. The full list is in Settings.
 
-| Setting | Default | Meaning |
-| --- | --- | --- |
-| `codecork.models.chat` | `sonnet` | Model for the chat |
-| `codecork.models.quick` | `haiku` | Model for a selected quick tweak |
-| `codecork.models.full` | `sonnet` | Model for a selected full task |
-| `codecork.openOnStartup` | `true` | Open CodeCork when a Next.js project, an empty folder or an empty window opens |
-| `codecork.projectsFolder` | `~/CodeCork` | Where "Start from scratch" creates projects |
-| `codecork.devServerUrl` | empty | Empty: CodeCork runs `next dev` itself. A URL: use a dev server you run |
-| `codecork.leanLayout` | `workspace` | Where the quiet layout is written: `workspace`, `user` or `off` |
-| `codecork.lassoModifier` | `alt` | Key held while dragging the selection box: `alt`, `ctrl`, `meta` or `shift` |
-| `codecork.claudePath` | `claude` | Path to the CLI |
-| `codecork.quick.screenshot` | `false` | Attach the screenshot crop to quick tweaks |
-| `codecork.stamping.enabled` | `true` | Stamp JSX with its source position in dev |
-
-## How it works
+## How it is put together
 
 ```
-shell webview: rail │ chat │ preview iframe
-        │ messages          │ box select, prompt   ▲ Fast Refresh
-        ▼                   ▼                      │
-   extension host ◄── websocket ── overlay.js      │
-        │   ▲                                      │
-        │   └── loopback proxy ──► next dev (managed, stamped JSX)
-        │ stream-json    ▲ MCP editor tools
-        ▼                │
-   claude -p (one long-lived process per chat, warm pool for selected edits)
+src/core      the engine: Claude CLI processes, tasks, dev server, preview proxy
+src/host      the Node side of the app: projects, chats, settings, files, git, terminals; one local server
+src/shell     the window's interface (plain TypeScript, no framework)
+src/app       the Electron wrapper: window, menu, updater
+src/overlay   the script inside the preview that does select-to-edit
+src/stamp     marks JSX with its source location so a selection maps to code
 ```
 
-- **Shell.** One webview holds the rail, the chat and the preview. VS Code's editor appears beside it only when a file is pulled up.
-- **Chat.** Each chat is a long-lived headless `claude -p` process with streaming output. Built-in Edit, Write and Bash are off; changes go through the extension's own MCP tools (`edit`, `create_file`, `open_file`, `highlight`, `show_diff`), so every change is checked and undoable per turn. Chats are kept per project.
-- **Dev server.** CodeCork runs `next dev` on a free port, installs dependencies when they are missing, and stops it with the window.
-- **Stamping.** A preload hook, active in `next dev` only, adds a loader that writes `data-src="file:line:col"` on every JSX element. `next.config` is not touched. Works with Turbopack and webpack.
-- **Proxy and overlay.** A loopback proxy injects the overlay into the preview and tunnels the HMR websocket. The overlay (selection box, popup, badges) lives in a closed shadow root.
-- **Edits.** A file is saved only if the result parses. Class-only changes are applied to the live DOM first.
-
-## Develop
+The window talks to the host over one websocket on `127.0.0.1`. The server only answers requests that carry the app's own cookie and come from its own address. The same app can be served to a browser, which is how the interface tests drive it:
 
 ```bash
-npm run watch
+npm run build && npm run web -- --open /path/to/project
 ```
 
-Press F5 in VS Code to launch an Extension Development Host. Open `examples/next-app` in it, or no folder to get the home screen.
-
-```bash
-npm run typecheck
-```
+## Tests
 
 ```bash
 npm test
 ```
 
 ```bash
-npm run test:e2e
+npm run test:ui
 ```
-
-`npm test` runs the unit tests against a fake CLI. `npm run test:e2e` starts the example app, the headless host and Chromium, and drives real edits through the logged-in Claude CLI; add `-- --webpack` to test without Turbopack.
-
-The loop also runs without VS Code, writing straight to disk:
 
 ```bash
-node dist/headless.js --root examples/next-app --target http://localhost:3000
+npm run test:app
 ```
 
-## Layout
+`npm test` runs the engine, host and layout tests (unit, property and stress tests against a scripted stand-in for the Claude CLI). `test:ui` drives the interface in Chromium with Playwright. `test:app` starts the packaged desktop app and checks the window, the updater and a clean exit (on Linux it needs `xvfb`). `npm run test:e2e` runs select-to-edit against the real CLI and a real Next.js app.
 
-| Path | What |
-| --- | --- |
-| `src/stamp` | Preload hook and JSX stamping loader |
-| `src/shell` | The chat, rail and preview webview |
-| `src/overlay` | Script injected into the preview |
-| `src/core` | Proxy, dev server, scaffold, chat model, task manager, Claude processes, MCP server, edit logic. No VS Code imports |
-| `src/vscode` | Shell panel, chat store, editor port, cursor animation, quiet layout |
-| `src/headless.ts` | The loop without VS Code |
-| `examples/next-app` | Test app |
-| `test` | Unit tests, fake CLI, end-to-end run |
+## Releases
 
-## Limits
-
-- Not yet run on macOS or Windows; built and tested on Linux, in code-server and headless.
-- Next.js with Tailwind only. Elements rendered by third-party components resolve to their nearest stamped parent.
-- The agent cannot run commands or install packages; it says which command to run when a new package is needed.
-- The agent cannot see the preview. Tell it, or select, what looks wrong.
+Pushing a tag `v<version>` that matches `package.json` builds all platforms and uploads the installers to a **draft** GitHub release. Publish the draft and installed apps will offer the update.

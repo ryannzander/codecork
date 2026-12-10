@@ -17,6 +17,8 @@ export type FailureKind = "download" | "memory" | "other";
 export interface TestSwitch {
   /** How long a pretend transcription takes. */
   delay?: number;
+  /** Pretend to download this many bytes, over this many milliseconds, before being ready. */
+  download?: { bytes: number; ms: number };
   /** Text to answer with; by default the length of what was heard. */
   text?: string;
   /** Make loading fail in a chosen way, or kill the worker outright. */
