@@ -6,7 +6,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
-import { evidenceLines, lineIn, projectFile, searchProject, sourceBits, withEvidence, type EvidenceOptions } from "../../src/core/evidence";
+import { candidates, evidenceLines, lineIn, projectFile, searchProject, sourceBits, withEvidence, type EvidenceOptions } from "../../src/core/evidence";
 import type { ElementInfo, OverlayMessage } from "../../src/core/protocol";
 import { offLimits } from "../../src/core/tasks";
 import { makeProject, tmp, WINDOWS } from "../fixtures/harness";
@@ -64,6 +64,73 @@ describe("projectFile", () => {
     expect(projectFile("src/Home.vue", opts(root, { base: "web" }))).toBe("web/src/Home.vue");
     expect(projectFile("/src/Home.vue", opts(root, { base: "web" }))).toBe("web/src/Home.vue");
     expect(projectFile("src/App.jsx", opts(root, { base: "web" }))).toBe("src/App.jsx");
+  });
+
+  it("reads the names a dev server on Windows gives, on any system", () => {
+    // Worked out with Windows' own path rules, so this runs the same on Linux and macOS. Nothing is on disk here.
+    const roots = ["C:\\Users\\me\\My Site", "C:\\Users\\ME~1\\MYSITE~1"];
+    const win = (raw: string, base = ""): string[] => candidates(raw, roots, base, path.win32);
+    for (const raw of [
+      "C:\\Users\\me\\My Site\\src\\Card.jsx", // React 18's fileName, Astro's source file
+      "C:/Users/me/My Site/src/Card.jsx", // Vue's __file, as Vite writes it
+      "c:/users/ME/my site/src/Card.jsx", // a drive and folders in another case are the same folders
+      "C:\\Users\\ME~1\\MYSITE~1\\src\\Card.jsx", // the short spelling of the same folder
+      "http://localhost:5173/@fs/C:/Users/me/My%20Site/src/Card.jsx?t=1712", // Vite, for a file named in full
+      "http://localhost:5173/src/Card.jsx?v=abc#x",
+      "file:///C:/Users/me/My%20Site/src/Card.jsx",
+      "file://localhost/C:/Users/me/My%20Site/src/Card.jsx",
+      "/C:/Users/me/My Site/src/Card.jsx",
+      "/src/Card.jsx",
+      "src\\Card.jsx",
+      ".\\src\\Card.jsx",
+      "webpack://my-app/./src/Card.jsx",
+      "webpack-internal:///(app-pages-browser)/./src/Card.jsx",
+    ]) {
+      expect(win(raw)[0], raw).toBe("src/Card.jsx");
+    }
+    // A server that runs in a sub-folder is tried first, then the project itself.
+    expect(win("/src/Home.vue", "web")).toEqual(["web/src/Home.vue", "src/Home.vue"]);
+    expect(win("src\\Home.vue", "web\\")).toEqual(["web/src/Home.vue", "src/Home.vue"]);
+    // Elsewhere on the machine, another drive, a share, or a climb out of the project: never a path that leaves it.
+    for (const raw of [
+      "C:\\Users\\me\\Other\\secret.jsx",
+      "C:\\Users\\me\\My Site Two\\src\\Card.jsx",
+      "D:\\Users\\me\\My Site\\src\\Card.jsx",
+      "\\\\server\\share\\src\\Card.jsx",
+      "..\\Other\\secret.jsx",
+      "src\\..\\..\\Other\\secret.jsx",
+      "http://localhost:5173/@fs/C:/Windows/win.ini",
+      "http://localhost:5173/%2e%2e/%2e%2e/Windows/win.ini",
+      "file:///C:/Windows/win.ini",
+      "webpack://x/./../../Windows/win.ini",
+      "C:",
+      "C:\\Users\\me\\My Site",
+    ]) {
+      for (const rel of win(raw)) expect(rel, raw).toMatch(/^(?!\.\.)(?![a-z]:)(?![\\/])[^\\]+$/i);
+    }
+    expect(win("C:\\Users\\me\\Other\\secret.jsx")).toEqual(["Users/me/Other/secret.jsx"]);
+    expect(win("..\\Other\\secret.jsx")).toEqual([]);
+    expect(win("C:\\Users\\me\\My Site")).not.toContain("");
+    // The same names under this system's own rules, for a project in /home.
+    const here = (raw: string): string[] => candidates(raw, ["/home/me/site"], "", path.posix);
+    for (const raw of ["/home/me/site/src/Card.jsx", "http://localhost:5173/@fs/home/me/site/src/Card.jsx", "file:///home/me/site/src/Card.jsx", "file://localhost/home/me/site/src/Card.jsx", "/src/Card.jsx", "./src/Card.jsx"]) expect(here(raw)[0], raw).toBe("src/Card.jsx");
+    expect(here("/home/me/other/x.jsx")).toEqual(["home/me/other/x.jsx"]);
+    expect(here("../other/x.jsx")).toEqual([]);
+  });
+
+  it("never offers a path that leaves the project, whatever the name and whichever system's rules", () => {
+    fc.assert(
+      fc.property(fc.oneof(fc.string({ maxLength: 80 }), fc.webUrl(), fc.constantFrom("C:\\", "/", "..\\", "../", "file:///", "http://x/@fs/", "\\\\", "%2e%2e/").chain((head) => fc.string({ maxLength: 40 }).map((tail) => head + tail))), fc.boolean(), (raw, windows) => {
+        const p = windows ? path.win32 : path.posix;
+        const root = windows ? "C:\\proj" : "/proj";
+        return candidates(raw, [root], "", p).every((rel) => {
+          // Joined to the project, it is still a place inside the project.
+          const back = p.relative(root, p.resolve(root, rel));
+          return rel !== "" && !rel.includes("\\") && !p.isAbsolute(rel) && back !== "" && !back.startsWith("..") && !p.isAbsolute(back);
+        });
+      }),
+      { numRuns: 500 },
+    );
   });
 
   it("answers null for whatever is not a file a preview request may touch", () => {

@@ -6,8 +6,11 @@
  *    and none of its dot files (a page is untrusted, and `.env` or `.git` is where the secrets are).
  *  - Each element of a served page carries where it is written (`data-src="index.html:12:5"`), the same stamp
  *    the JSX loader adds, so a box drawn on the preview finds its line.
- *  - Pages reload when a file changes; a stylesheet is swapped in place without a reload.
+ *  - Pages reload when a file changes; a stylesheet is swapped in place without a reload. Which of the two is
+ *    read from the files themselves. A watcher only says that it is time to look: what it reports differs from
+ *    system to system (macOS names folders, repeats what happened before it began, and merges events).
  */
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as http from "node:http";
 import type * as net from "node:net";
@@ -141,12 +144,96 @@ function injectLive(html: string): string {
   return at < 0 ? html + LIVE_SCRIPT : html.slice(0, at) + LIVE_SCRIPT + html.slice(at);
 }
 
+// ---- what changed --------------------------------------------------------------------------
+
+/** One file at one look: what the system says about it, and what it holds when that cannot be relied on. */
+interface Mark {
+  stat: string;
+  hash?: string;
+}
+
+/** The files a page could be made of, as they were at one look. */
+export interface Snapshot {
+  files: Map<string, Mark>;
+  /** False when the folder holds more files than are looked at. */
+  whole: boolean;
+}
+
+const MAX_WATCHED = 5000;
+/** How often the folder is looked at when there is no watcher, and when there is one that may miss things. */
+const POLL_ALONE = 600;
+const POLL_BESIDE = 2000;
+const MAX_HASHED = 1024 * 1024;
+/**
+ * A file changed this recently is also read. Some file systems keep times to the second or two (exFAT, some
+ * network shares), and two saves of the same length inside that time would otherwise look like one.
+ */
+const RECENT = 5000;
+/** Dot files and folders, and installed packages, change for reasons that are not the page's business. */
+const NOT_THE_PAGE = /(^|\/)(\.[^/]+|node_modules)(\/|$)/;
+
+export function snapshot(root: string, max = MAX_WATCHED, now = Date.now()): Snapshot {
+  const files = new Map<string, Mark>();
+  // Nearest the top first, in the order of their names: when there are too many, the same ones are looked at
+  // each time, and they are the ones a page is most likely made of.
+  const queue: string[] = [""];
+  let folders = 0;
+  while (queue.length > 0) {
+    // A folder of folders without end is given up on like one with too many files.
+    if (++folders > max) return { files, whole: false };
+    const rel = queue.shift()!;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(path.join(root, rel), { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const e of entries) {
+      if (e.name.startsWith(".") || e.name === "node_modules") continue;
+      const at = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) {
+        queue.push(at);
+        continue;
+      }
+      try {
+        const full = path.join(root, at);
+        const s = fs.statSync(full);
+        if (!s.isFile()) continue;
+        if (files.size >= max) return { files, whole: false };
+        const mark: Mark = { stat: `${s.size}:${s.mtimeMs}:${s.ctimeMs}:${s.ino}` };
+        if (Math.abs(now - s.mtimeMs) < RECENT && s.size <= MAX_HASHED) mark.hash = createHash("sha1").update(fs.readFileSync(full)).digest("base64");
+        files.set(at, mark);
+      } catch {
+        /* gone between the listing and the look: the next look will say so */
+      }
+    }
+  }
+  return { files, whole: true };
+}
+
+/** What two looks differ by: "css" when only stylesheets changed, "reload" for anything else, null for nothing. */
+export function whatChanged(before: Snapshot, after: Snapshot): "css" | "reload" | null {
+  const changed: string[] = [];
+  for (const [file, mark] of after.files) {
+    const was = before.files.get(file);
+    if (!was || was.stat !== mark.stat || (was.hash !== undefined && mark.hash !== undefined && was.hash !== mark.hash)) changed.push(file);
+  }
+  for (const file of before.files.keys()) if (!after.files.has(file)) changed.push(file);
+  if (changed.length === 0) return null;
+  return changed.every((file) => /\.css$/i.test(file)) ? "css" : "reload";
+}
+
 export interface StaticOptions {
   root: string;
   /** Add source stamps to pages. Default true. */
   stamp?: boolean;
   /** Reload pages when files change. Default true. */
   live?: boolean;
+  /** How many files are looked at to see what changed. Beyond that, a watcher is taken at its word. */
+  watchLimit?: number;
+  /** Use the system's file watcher. Default true. Without it the folder is looked at on a timer alone. */
+  watcher?: boolean;
   log?: (line: string) => void;
 }
 
@@ -156,13 +243,17 @@ export class StaticServer {
   private watcher?: fs.FSWatcher;
   private poll?: NodeJS.Timeout;
   private readonly streams = new Set<http.ServerResponse>();
-  /** Files that were served, with their modification times: what the fallback watcher compares. */
-  private readonly served = new Map<string, number>();
+  /** The files as they were at the last look. */
+  private seen: Snapshot = { files: new Map(), whole: true };
   private pending: NodeJS.Timeout | undefined;
-  private pendingCssOnly = true;
   private real = "";
 
   constructor(private readonly opts: StaticOptions) {}
+
+  /** How many pages are listening for changes. */
+  get listeners(): number {
+    return this.streams.size;
+  }
 
   get url(): string {
     return `http://localhost:${this.port}`;
@@ -183,7 +274,7 @@ export class StaticServer {
 
   async stop(): Promise<void> {
     clearTimeout(this.pending);
-    clearInterval(this.poll);
+    clearTimeout(this.poll);
     this.watcher?.close();
     this.watcher = undefined;
     for (const res of this.streams) res.destroy();
@@ -198,52 +289,72 @@ export class StaticServer {
   // ---- changes --------------------------------------------------------------------------
 
   private watch(): void {
+    this.seen = snapshot(this.real, this.opts.watchLimit);
+    if (this.opts.watcher === false) return this.lookEvery(POLL_ALONE);
     try {
-      const watcher = fs.watch(this.real, { recursive: true }, (_event, name) => {
-        const rel = typeof name === "string" ? name.split(path.sep).join("/") : "";
-        // Dot folders and dependencies change for reasons that are not the page's business.
-        if (rel && /(^|\/)(\.[^/]+|node_modules)(\/|$)/.test(rel)) return;
-        this.changed(rel);
-      });
-      // Too many folders to watch, or the folder went away: fall back to looking at what was served.
+      const watcher = fs.watch(this.real, { recursive: true }, (_event, name) => this.heard(name));
+      // Too many folders to watch, or the folder went away: fall back to looking now and then.
       watcher.on("error", () => {
         watcher.close();
-        if (this.watcher === watcher) this.watchByPolling();
+        if (this.watcher !== watcher) return;
+        this.watcher = undefined;
+        this.lookEvery(POLL_ALONE);
       });
       this.watcher = watcher;
+      // A watcher can stay silent: on a network share, on a folder mounted into a container, for a save made
+      // in the moment it was starting. A slower look of our own means no change goes unseen for long.
+      this.lookEvery(POLL_BESIDE);
     } catch {
-      this.watchByPolling();
+      this.lookEvery(POLL_ALONE);
     }
   }
 
-  private watchByPolling(): void {
-    this.watcher = undefined;
-    this.poll = setInterval(() => {
-      for (const [file, before] of this.served) {
-        let now = 0;
-        try {
-          now = fs.statSync(file).mtimeMs;
-        } catch {
-          /* deleted: that is a change too */
-        }
-        if (now !== before) {
-          this.served.set(file, now);
-          this.changed(path.relative(this.real, file).split(path.sep).join("/"));
-        }
+  /** Looks at the folder on a timer, while a page is there to be told. Never more than a small share of the time. */
+  private lookEvery(ms: number): void {
+    clearTimeout(this.poll);
+    const tick = (): void => {
+      let took = 0;
+      if (this.streams.size > 0) {
+        const began = Date.now();
+        this.look();
+        took = Date.now() - began;
       }
-    }, 600);
+      this.poll = setTimeout(tick, Math.max(ms, took * 50));
+      this.poll.unref();
+    };
+    this.poll = setTimeout(tick, ms);
     this.poll.unref();
   }
 
-  /** Several files saved at once (a formatter, a git checkout) are one reload. */
-  private changed(rel: string): void {
-    if (!/\.css$/i.test(rel)) this.pendingCssOnly = false;
+  /**
+   * A watcher reported something. Only that it did is believed, and that a name under a dot folder or
+   * node_modules is not worth a look. Several files saved at once (a formatter, a git checkout) are one look.
+   */
+  heard(name?: string | Buffer | null): void {
+    const rel = typeof name === "string" ? name.split(path.sep).join("/") : "";
+    if (rel && NOT_THE_PAGE.test(rel)) return;
     clearTimeout(this.pending);
-    this.pending = setTimeout(() => {
-      const msg = JSON.stringify({ type: this.pendingCssOnly ? "css" : "reload" });
-      this.pendingCssOnly = true;
+    this.pending = setTimeout(() => this.look(true), 60);
+  }
+
+  /**
+   * Compares the files with how they were at the last look and tells open pages what to do about it.
+   * `prompted`: a watcher said something changed. In a folder too large to look through, that is then taken
+   * as a change even when none was seen.
+   */
+  look(prompted = false): "css" | "reload" | null {
+    // A look that comes before a report has been acted on acts on it.
+    const told = prompted || this.pending !== undefined;
+    clearTimeout(this.pending);
+    this.pending = undefined;
+    const now = snapshot(this.real, this.opts.watchLimit);
+    const kind = whatChanged(this.seen, now) ?? (told && !(this.seen.whole && now.whole) ? "reload" : null);
+    this.seen = now;
+    if (kind) {
+      const msg = JSON.stringify({ type: kind });
       for (const res of this.streams) res.write(`data: ${msg}\n\n`);
-    }, 60);
+    }
+    return kind;
   }
 
   // ---- requests -------------------------------------------------------------------------
@@ -308,7 +419,6 @@ export class StaticServer {
       res.writeHead(404, { "content-type": "text/plain; charset=utf-8" }).end("Not found");
       return;
     }
-    this.served.set(file, stat.mtimeMs);
     const type = contentType(file);
     const headers: http.OutgoingHttpHeaders = { "content-type": type, "cache-control": "no-store", "x-content-type-options": "nosniff" };
     if (type.startsWith("text/html") && stat.size <= MAX_STAMPED) {
@@ -375,6 +485,9 @@ export class StaticServer {
   private live(req: http.IncomingMessage, res: http.ServerResponse): void {
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive", "x-accel-buffering": "no" });
     res.write("retry: 800\n\n");
+    // Nothing is looked at on the timer while nobody listens: what changed then is not news to a page that has
+    // only just loaded. (A report still waiting to be acted on is: the page may have loaded before that save.)
+    if (this.streams.size === 0 && this.pending === undefined) this.seen = snapshot(this.real, this.opts.watchLimit);
     this.streams.add(res);
     req.on("close", () => this.streams.delete(res));
   }
