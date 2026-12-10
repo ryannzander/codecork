@@ -163,7 +163,7 @@ code { font-family: var(--mono); }
 .dock { position: absolute; inset: 0; overflow: hidden; }
 .at-home .dock { visibility: hidden; }
 .dock-frames, .dock-panes, .dock-sashes { position: absolute; inset: 0; pointer-events: none; }
-.group, .pane { position: absolute; pointer-events: auto; min-width: 0; min-height: 0; }
+.group, .pane { position: absolute; min-width: 0; min-height: 0; }
 .dock.animate .group, .dock.animate .pane, .dock.animate .sash { transition: left .18s var(--ease), top .18s var(--ease), width .18s var(--ease), height .18s var(--ease), opacity .18s; }
 .group { border-left: 1px solid var(--border); border-top: 1px solid var(--border); pointer-events: none; transition: opacity .18s; }
 .group.edge-left { border-left-color: transparent; }
@@ -191,9 +191,10 @@ code { font-family: var(--mono); }
 .tab-fill { flex: 1; min-width: 12px; }
 .tab-actions { display: flex; align-items: center; opacity: 0; transition: opacity .12s; }
 .group:hover .tab-actions, .dock.maxed .tab-actions { opacity: 1; }
-.pane { display: none; padding-top: var(--tab); }
+/* The pane sits over its whole group; the strip of padding above it must let clicks through to the tabs. */
+.pane { display: none; padding-top: var(--tab); pointer-events: none; }
 .pane.active { display: block; }
-.pane > * { height: 100%; min-height: 0; }
+.pane > * { height: 100%; min-height: 0; pointer-events: auto; }
 .pane-missing { display: grid; place-items: center; color: var(--text-3); padding: 24px; text-align: center; }
 .sash { position: absolute; pointer-events: auto; z-index: 3; }
 .sash.row { width: 9px; margin-left: -4px; cursor: col-resize; }
@@ -204,7 +205,7 @@ code { font-family: var(--mono); }
 .sash:hover::after { opacity: .55; transition-delay: .12s; }
 .sash.dragging::after { opacity: 1; }
 /* While dragging, frames inside panes must not swallow the pointer. */
-.dock.dragging .pane, .dock.resizing .pane { pointer-events: none; }
+.dock.dragging .pane > *, .dock.resizing .pane > * { pointer-events: none; }
 .dock.resizing { cursor: col-resize; }
 .drop-hint { position: absolute; z-index: 5; border-radius: 8px; background: color-mix(in srgb, var(--accent) 16%, transparent); border: 1.5px solid color-mix(in srgb, var(--accent) 70%, transparent);
   pointer-events: none; transition: left .1s var(--ease), top .1s var(--ease), width .1s var(--ease), height .1s var(--ease); }

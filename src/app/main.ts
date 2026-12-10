@@ -5,7 +5,7 @@
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { app, dialog, shell } from "electron";
+import { app, dialog, nativeTheme, shell } from "electron";
 import { startHost, type Host, type Service } from "../host";
 import { adoptShellEnv } from "./env";
 import { describe, openLog } from "./log";
@@ -116,13 +116,6 @@ function nativeService(): Service {
     },
     zoom: (delta: number) => view!.zoom(typeof delta === "number" && Number.isFinite(delta) ? delta : 0),
     devtools: () => win().webContents.toggleDevTools(),
-    /** Colours for the window buttons' strip on Windows and Linux, so it can follow the theme. */
-    titleBar: (color: string, symbolColor: string) => {
-      if (process.platform === "darwin" || typeof color !== "string" || typeof symbolColor !== "string") return false;
-      win().setTitleBarOverlay({ color, symbolColor });
-      win().setBackgroundColor(color);
-      return true;
-    },
   };
 }
 
@@ -202,9 +195,33 @@ async function start(): Promise<void> {
   });
   core.register("native", nativeService());
 
-  view = createWindow({ url: host.url, origin: host.origin, stateFile: path.join(app.getPath("userData"), "window.json"), log });
+  let theme = core.settings.get().theme;
+  view = createWindow({
+    url: host.url,
+    origin: host.origin,
+    stateFile: path.join(app.getPath("userData"), "window.json"),
+    dark: theme === "dark" || (theme === "system" && nativeTheme.shouldUseDarkColors),
+    log,
+  });
+  // The host tells its windows about every change; the only one that matters here is the theme.
+  core.listen((msg) => {
+    if (msg.type !== "state" || msg.state.settings.theme === theme) return;
+    theme = msg.state.settings.theme;
+    view?.retheme();
+  });
+  nativeTheme.on("updated", () => view?.retheme());
   installMenu({
-    checkForUpdates: () => void updater?.check(true),
+    // From the menu there is no button to show the answer on, so "nothing new" and failures get a dialog.
+    checkForUpdates: () =>
+      void updater?.check(true).then((found) => {
+        if ((found.state !== "idle" && found.state !== "error") || !view || view.win.isDestroyed()) return;
+        const idle = found.state === "idle";
+        void dialog.showMessageBox(view.win, {
+          type: idle ? "info" : "warning",
+          message: idle ? "CodeCork is up to date" : "Could not check for updates",
+          detail: idle ? `Version ${app.getVersion()} is the newest there is.` : found.detail,
+        });
+      }),
     zoom: (delta) => void view?.zoom(delta),
     toggleFullScreen: () => view?.win.setFullScreen(!view.win.isFullScreen()),
     toggleDevTools: () => view?.win.webContents.toggleDevTools(),

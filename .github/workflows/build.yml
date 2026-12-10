@@ -1,0 +1,119 @@
+# Builds the desktop app for macOS, Windows and Linux on every push and keeps the
+# installers as workflow artifacts. A `v*` tag, or a manual run with "publish"
+# ticked, also uploads them to a DRAFT GitHub release: a person reviews and
+# publishes it, and only then do installed apps see the update.
+name: Build
+
+on:
+  push:
+    branches: [main, claude/gifted-cannon-wzpp2v]
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Upload the installers to a draft GitHub release
+        type: boolean
+        default: false
+
+# A newer push to a branch replaces the run in progress; tag builds always finish.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, name: macOS, target: --mac }
+          - { os: windows-latest, name: Windows, target: --win }
+          - { os: ubuntu-latest, name: Linux, target: --linux }
+    env:
+      # No signing certificates yet: never go looking for one in the runner's keychain.
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      # Also installs the terminal's native module for this machine (an optional dependency per platform).
+      - run: npm ci
+
+      - run: npm run typecheck
+
+      - run: npm test
+
+      - run: node esbuild.mjs --production
+
+      # The runner is Apple Silicon, so npm installed only the arm64 terminal module. The Intel app needs its own.
+      - name: Add the Intel build of the terminal module
+        if: runner.os == 'macOS'
+        run: node build/add-native.mjs darwin-x64
+
+      # Publishing is the release job's business, so that three parallel builds never race to create the release.
+      - name: Package
+        run: npx electron-builder ${{ matrix.target }} --publish never
+
+      - name: Smoke-test the packaged app
+        if: runner.os == 'Linux'
+        run: xvfb-run -a node test/app/smoke.mjs --app release/linux-unpacked/codecork
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CodeCork-${{ matrix.name }}
+          if-no-files-found: error
+          retention-days: 14
+          # Installers, plus the latest*.yml and .blockmap files the in-app updater reads.
+          path: |
+            release/*.dmg
+            release/*.zip
+            release/*.exe
+            release/*.AppImage
+            release/*.deb
+            release/*.blockmap
+            release/latest*.yml
+
+  release:
+    name: Draft release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Upload to a draft release
+        run: |
+          version=$(node -p "require('./package.json').version")
+          tag="v$version"
+          # The updater finds a release by its tag and then compares the version inside it: the two must agree.
+          if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "$GITHUB_REF_NAME" != "$tag" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match package.json version $version"
+            exit 1
+          fi
+          ls -l artifacts
+          state=$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null || echo missing)
+          case "$state" in
+            missing) gh release create "$tag" --draft --title "CodeCork $version" --generate-notes --target "$GITHUB_SHA" artifacts/* ;;
+            true) gh release upload "$tag" --clobber artifacts/* ;;
+            # Already public: its files are what installed apps are updating from. Leave them alone.
+            *) echo "::error::Release $tag is already published; bump the version instead"; exit 1 ;;
+          esac

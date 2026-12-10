@@ -39,6 +39,7 @@
     "@codemirror/search": "^6.7.3",
     "@codemirror/state": "^6.7.6",
     "@codemirror/view": "^6.44.2",
+    "@huggingface/transformers": "^4.3.2",
     "@lezer/highlight": "^1.2.5",
     "@playwright/test": "^1.63.0",
     "@types/node": "^22.0.0",

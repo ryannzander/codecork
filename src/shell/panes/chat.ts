@@ -73,10 +73,24 @@ class ChatView implements PaneView {
       this.jump,
       h("div", { class: "chat-foot" }, h("div", { class: "chat-foot-inner" }, this.notice, this.queue, this.composer.el)),
     );
+    // Only the reader scrolling up lets go of the bottom: a reply that grows between a scroll and its
+    // event would otherwise look like "not at the bottom any more".
+    let lastTop = 0;
     this.thread.addEventListener("scroll", () => {
-      this.stick = this.thread.scrollHeight - this.thread.scrollTop - this.thread.clientHeight < 48;
+      const top = this.thread.scrollTop;
+      const atBottom = this.thread.scrollHeight - top - this.thread.clientHeight < 48;
+      if (atBottom) this.stick = true;
+      else if (top < lastTop - 2) this.stick = false;
+      lastTop = top;
       if (this.stick) this.jump.hidden = true;
+      else this.jump.hidden = false;
     });
+    // Replies also grow after they are drawn (streaming, images, folded output), so follow the height itself.
+    const grown = new ResizeObserver(() => {
+      if (this.stick) this.thread.scrollTop = this.thread.scrollHeight;
+    });
+    grown.observe(this.inner);
+    this.offs.push(() => grown.disconnect());
     // Paths and links inside replies.
     this.inner.addEventListener("click", (e) => this.clicked(e));
 

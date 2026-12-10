@@ -3,10 +3,11 @@
  * event sequences: whatever arrives, in whatever order, the thread stays
  * well-formed.
  */
-import fc from "fast-check";
+import { fc } from "../fixtures/prop";
 import { describe, expect, it } from "vitest";
 import { applyEvent, newChat, titleFrom, transcript, type AgentItem, type AskBlock, type Chat, type ChatEvent, type Item, type ToolBlock, type TurnState, type Usage } from "../../src/core/chat";
 import { EFFORTS, PERMISSIONS } from "../../src/core/models";
+import { wellFormedText } from "../fixtures/harness";
 
 const CHAT = "c";
 const TURNS = ["t1", "t2", "t3"];
@@ -360,14 +361,14 @@ describe("transcript", () => {
     fc.assert(
       fc.property(fc.array(item, { maxLength: 12 }), fc.integer({ min: 1, max: 300 }), (items, cap) => {
         const chat: Chat = { ...newChat(CHAT, 0), items };
-        expect(transcript(chat, cap).isWellFormed()).toBe(true);
-        expect(transcript(chat).isWellFormed()).toBe(true);
+        expect(wellFormedText(transcript(chat, cap))).toBe(true);
+        expect(wellFormedText(transcript(chat))).toBe(true);
       }),
       { numRuns: 2000 },
     );
     // The cut that used to land between the halves of an emoji.
     const emoji: Chat = { ...newChat(CHAT, 0), items: [{ kind: "user", id: "u", text: "😀".repeat(50) }] };
-    for (let cap = 1; cap < 40; cap++) expect(transcript(emoji, cap).isWellFormed()).toBe(true);
+    for (let cap = 1; cap < 40; cap++) expect(wellFormedText(transcript(emoji, cap))).toBe(true);
   });
 
   it("tells the story: who said what, which files changed, and what was undone", () => {
@@ -414,7 +415,7 @@ describe("titleFrom", () => {
       fc.property(wellFormed(200), (text) => {
         const clean = text.replace(/\s+/g, " ").trim();
         const title = titleFrom(text);
-        expect(title.isWellFormed()).toBe(true);
+        expect(wellFormedText(title)).toBe(true);
         if (clean.length === 0) expect(title).toBe("New chat");
         else if (clean.length <= 42) expect(title).toBe(clean);
         else {
@@ -427,7 +428,7 @@ describe("titleFrom", () => {
     );
     expect(titleFrom("Build me a landing page for a bakery with a menu and a map")).toBe("Build me a landing page for a bakery with…");
     expect(titleFrom("x".repeat(100))).toBe(`${"x".repeat(42)}…`);
-    expect(titleFrom(`${"a".repeat(41)}😀 and more`).isWellFormed()).toBe(true);
+    expect(wellFormedText(titleFrom(`${"a".repeat(41)}😀 and more`))).toBe(true);
     expect(titleFrom("\n\t  \n")).toBe("New chat");
   });
 });

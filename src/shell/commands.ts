@@ -2,7 +2,10 @@
  * Everything the app can do, by name. The command palette lists these, the
  * keyboard runs them, and menus call them, so there is one place for each.
  */
+import { comboOf } from "../core/keys";
 import { isMac } from "./store";
+
+export { comboOf };
 
 export interface Command {
   id: string;
@@ -71,44 +74,6 @@ export function normalize(key: string, mac = isMac()): string {
   return [...ORDER.filter((m) => mods.has(m)), main].join("+");
 }
 
-const CODES: Record<string, string> = {
-  Backslash: "\\",
-  BracketLeft: "[",
-  BracketRight: "]",
-  Comma: ",",
-  Period: ".",
-  Slash: "/",
-  Backquote: "`",
-  Minus: "-",
-  Equal: "=",
-  Semicolon: ";",
-  Quote: "'",
-  Space: "space",
-  Enter: "enter",
-  NumpadEnter: "enter",
-  Escape: "escape",
-  Tab: "tab",
-  Backspace: "backspace",
-  Delete: "delete",
-  ArrowLeft: "left",
-  ArrowRight: "right",
-  ArrowUp: "up",
-  ArrowDown: "down",
-};
-
-/** The combo a key event stands for, read from the physical key so Option on a Mac does not turn letters into symbols. */
-export function comboOf(e: KeyboardEvent): string {
-  let main = CODES[e.code] ?? "";
-  if (!main) {
-    if (/^Key[A-Z]$/.test(e.code)) main = e.code.slice(3).toLowerCase();
-    else if (/^Digit\d$/.test(e.code)) main = e.code.slice(5);
-    else if (/^F\d{1,2}$/.test(e.code)) main = e.code.toLowerCase();
-    else main = e.key.length === 1 ? e.key.toLowerCase() : e.key.toLowerCase();
-  }
-  const mods = [e.ctrlKey && "ctrl", e.metaKey && "meta", e.altKey && "alt", e.shiftKey && "shift"].filter(Boolean) as string[];
-  return [...mods, main].join("+");
-}
-
 const SYMBOL: Record<string, string> = { left: "←", right: "→", up: "↑", down: "↓", enter: "↵", escape: "Esc", backspace: "⌫", tab: "Tab", space: "Space", "\\": "\\" };
 
 /** A shortcut as people read it: "⌘⇧P" on a Mac, "Ctrl+Shift+P" elsewhere. */
@@ -149,6 +114,23 @@ export function dispatch(e: KeyboardEvent): boolean {
     if (plain && typing(e.target) && !c.inInput) continue;
     e.preventDefault();
     e.stopPropagation();
+    run(id);
+    return true;
+  }
+  return false;
+}
+
+/** Shortcuts that include Ctrl, Cmd or Alt: the ones the preview hands back to the window. */
+export function chords(): string[] {
+  return [...bindings.keys()].filter((c) => /^(ctrl|meta|alt)\+/.test(c));
+}
+
+/** Runs whatever is bound to a shortcut that was pressed somewhere the window could not see it. */
+export function runCombo(combo: string): boolean {
+  if (!/^(ctrl|meta|alt)\+/.test(combo)) return false;
+  for (const id of bindings.get(combo) ?? []) {
+    const c = commands.get(id);
+    if (!c || (c.when && !c.when())) continue;
     run(id);
     return true;
   }

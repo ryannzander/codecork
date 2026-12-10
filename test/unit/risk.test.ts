@@ -3,7 +3,7 @@
  * The rules are a security boundary: a saved rule must never let through a
  * command it was not made from.
  */
-import fc from "fast-check";
+import { fc } from "../fixtures/prop";
 import { describe, expect, it } from "vitest";
 import { allowedBy, risk, ruleFor } from "../../src/core/risk";
 
@@ -190,13 +190,17 @@ describe("risk", () => {
   });
 
   it("flags a risky command wherever it sits in a chain", () => {
-    const seps = ["; ", " && ", " || ", " | ", "\n", " & "];
-    fc.assert(
-      fc.property(fc.constantFrom(...RISKY.map((r) => r[0])), fc.constantFrom(...SAFE.filter((s) => s.trim())), fc.constantFrom(...seps), fc.boolean(), (bad, good, sep, first) => {
-        expect(risk(first ? `${bad}${sep}${good}` : `${good}${sep}${bad}`)).not.toBeNull();
-      }),
-      { numRuns: 2000 },
-    );
+    const seps = ["; ", ";", " && ", "&&", " || ", " | ", "\n", " & "];
+    const safe = SAFE.filter((s) => s.trim());
+    for (const [bad] of RISKY) {
+      for (const sep of seps) {
+        for (const good of safe) {
+          expect(risk(`${bad}${sep}${good}`), `${bad}${sep}${good}`).not.toBeNull();
+          expect(risk(`${good}${sep}${bad}`), `${good}${sep}${bad}`).not.toBeNull();
+        }
+        expect(risk(`(${bad})`), `(${bad})`).not.toBeNull();
+      }
+    }
   });
 });
 

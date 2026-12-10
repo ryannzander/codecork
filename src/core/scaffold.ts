@@ -81,6 +81,8 @@ export function slug(text: string): string {
   const words = text
     .toLowerCase()
     .normalize("NFKD")
+    // The accents NFKD split off are dropped, not turned into word breaks: "café" is "cafe", not "cafe" cut in two.
+    .replace(/\p{M}/gu, "")
     .replace(/[^a-z0-9\s-]/g, " ")
     .split(/[\s-]+/)
     .filter(Boolean);

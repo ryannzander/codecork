@@ -117,7 +117,8 @@ export class McpServer {
   port = 0;
 
   async start(): Promise<number> {
-    const server = http.createServer((req, res) => void this.onRequest(req, res));
+    // A client that goes away mid-request (a stopped turn kills the CLI) must not take the app down with it.
+    const server = http.createServer((req, res) => void this.onRequest(req, res).catch(() => res.destroy()));
     this.server = server;
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
@@ -173,6 +174,11 @@ export class McpServer {
       return;
     }
     const calls = Array.isArray(payload) ? payload : [payload];
+    if (calls.length === 0 || calls.some((c) => !c || typeof c !== "object" || Array.isArray(c))) {
+      res.writeHead(400, { "content-type": "application/json" });
+      res.end(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid Request" } }));
+      return;
+    }
     const replies = (await Promise.all(calls.map((c) => this.handle(id, c)))).filter((r) => r !== null);
     if (replies.length === 0) {
       res.writeHead(202).end();
@@ -197,8 +203,9 @@ export class McpServer {
       case "tools/list":
         return ok({ tools: [...TOOLS, APPROVE_DEF] });
       case "tools/call": {
-        const name = String(rpc.params?.name ?? "");
-        const args = (rpc.params?.arguments ?? {}) as Record<string, unknown>;
+        const name = typeof rpc.params?.name === "string" ? rpc.params.name : "";
+        const given = rpc.params?.arguments;
+        const args = (given && typeof given === "object" && !Array.isArray(given) ? given : {}) as Record<string, unknown>;
         const handler = this.sessions.get(session);
         let result: ToolResult;
         if (!handler) result = { text: "No task is attached to this session.", isError: true };

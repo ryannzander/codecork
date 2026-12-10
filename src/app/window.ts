@@ -6,8 +6,9 @@ import * as fs from "node:fs";
 import { BrowserWindow, screen, session, shell, systemPreferences, type Session } from "electron";
 import { describe } from "./log";
 
-/** The shell's own background, so nothing flashes white before the page paints. */
-const BACKGROUND = "#0c0c0e";
+/** What the window is painted with before the page has drawn: close to the shell's own colours, so nothing flashes. */
+const DARK = { background: "#0c0c0e", symbols: "#d4d4d8" };
+const LIGHT = { background: "#ffffff", symbols: "#3f3f46" };
 const MIN = { width: 720, height: 480 };
 const DEFAULT = { width: 1360, height: 860 };
 const ZOOM = { min: -3, max: 4 };
@@ -30,6 +31,8 @@ export interface WindowOptions {
   origin: string;
   /** Where the size and position are kept. */
   stateFile: string;
+  /** Whether the shell will come up in its dark theme. */
+  dark: boolean;
   log(line: string): void;
 }
 
@@ -37,6 +40,8 @@ export interface AppWindow {
   win: BrowserWindow;
   /** Changes the zoom by `delta` levels (0 puts it back to 100%) and returns the new level. */
   zoom(delta: number): number;
+  /** Call when the shell's theme has changed: the window's own paint follows it. */
+  retheme(): void;
 }
 
 const num = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
@@ -68,6 +73,14 @@ function fit(saved: Saved): Saved {
   const clamp = (v: number, lo: number, hi: number): number => Math.min(Math.max(v, lo), Math.max(lo, hi));
   return { ...saved, width, height, x: clamp(saved.x!, area.x, area.x + area.width - width), y: clamp(saved.y!, area.y, area.y + area.height - height) };
 }
+
+/** "rgb(15, 15, 15)" as numbers; null for anything else, including fully transparent. */
+function rgb(css: unknown): [number, number, number] | null {
+  const m = /^rgba?\((\d+), (\d+), (\d+)(?:, ([\d.]+))?\)$/.exec(String(css));
+  return m && Number(m[4] ?? 1) > 0 ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+}
+const hex = (c: number[]): string => `#${c.map((v) => v.toString(16).padStart(2, "0")).join("")}`;
+const luminance = ([r, g, b]: [number, number, number]): number => 0.299 * r + 0.587 * g + 0.114 * b;
 
 const isWeb = (url: string): boolean => /^https?:\/\//i.test(url);
 
@@ -107,6 +120,7 @@ function guardPermissions(session: Session, origin: string): void {
 export function createWindow(opts: WindowOptions): AppWindow {
   const saved = load(opts.stateFile);
   const mac = process.platform === "darwin";
+  const paint = opts.dark ? DARK : LIGHT;
   // No spell checking: prompts are full of identifiers, and there is no menu to accept a correction from.
   // Clearing the languages before a window exists also keeps Chromium from fetching a dictionary from Google.
   session.defaultSession.setSpellCheckerEnabled(false);
@@ -119,12 +133,12 @@ export function createWindow(opts: WindowOptions): AppWindow {
     minWidth: MIN.width,
     minHeight: MIN.height,
     show: false,
-    backgroundColor: BACKGROUND,
+    backgroundColor: paint.background,
     title: "CodeCork",
     // The shell draws its own title bar and marks what drags the window; the system keeps its buttons.
     ...(mac
       ? { titleBarStyle: "hiddenInset" as const, trafficLightPosition: { x: 14, y: 13 } }
-      : { titleBarStyle: "hidden" as const, titleBarOverlay: { color: BACKGROUND, symbolColor: "#d4d4d8", height: 40 } }),
+      : { titleBarStyle: "hidden" as const, titleBarOverlay: { color: paint.background, symbolColor: paint.symbols, height: 40 } }),
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
@@ -194,6 +208,26 @@ export function createWindow(opts: WindowOptions): AppWindow {
   wc.on("will-redirect", (e) => stay(e, e.url, e.isMainFrame));
   wc.on("will-attach-webview", (e) => e.preventDefault());
 
+  // ---- matching the page ----------------------------------------------------------
+
+  // The strip behind the window buttons (Windows, Linux) and the window's own background are drawn by
+  // the system, not the page. They take the colours the page actually has, whatever its theme.
+  const matchPage = async (): Promise<void> => {
+    try {
+      if (win.isDestroyed()) return;
+      const read = `[".titlebar", "body"].map((q) => getComputedStyle(document.querySelector(q) || document.body).backgroundColor)`;
+      const [bar, body] = ((await wc.executeJavaScript(read)) as string[]).map(rgb);
+      if (win.isDestroyed()) return;
+      if (body) win.setBackgroundColor(hex(body));
+      if (bar && !mac) win.setTitleBarOverlay({ color: hex(bar), symbolColor: (luminance(bar) < 128 ? DARK : LIGHT).symbols });
+    } catch {
+      // The page is between loads; the next one asks again.
+    }
+  };
+  wc.on("did-finish-load", () => void matchPage());
+  // The page learns of a theme change at the same moment this does: let it restyle first.
+  const retheme = (): void => void setTimeout(() => void matchPage(), 150);
+
   // ---- when it goes wrong ---------------------------------------------------------
 
   let lastReload = 0;
@@ -226,7 +260,6 @@ export function createWindow(opts: WindowOptions): AppWindow {
       if (input.control && (key === "=" || key === "+")) zoom(0.5);
       else if (input.control && !input.shift && key === "-") zoom(-0.5);
       else if (input.control && !input.shift && key === "0") zoom(0);
-      else if (!input.control && !input.shift && key === "f11") win.setFullScreen(!win.isFullScreen());
       else if ((input.control && input.shift && key === "i") || (!input.control && !input.shift && key === "f12")) wc.toggleDevTools();
       else handled = false;
       if (handled) e.preventDefault();
@@ -234,5 +267,5 @@ export function createWindow(opts: WindowOptions): AppWindow {
   }
 
   wc.loadURL(opts.url).catch((err) => opts.log(`window: ${describe(err)}`));
-  return { win, zoom };
+  return { win, zoom, retheme };
 }

@@ -126,8 +126,8 @@ details.tool[open] .fold { transform: rotate(180deg); }
 .chip:hover { background: var(--surface-2); color: var(--text); }
 .chip .dim { color: var(--text-4); }
 .chip.perm { padding: 0 8px 0 6px; gap: 5px; }
-.chip.perm.full { color: var(--amber); }
-.chip.perm.plan { color: #6f9df0; }
+.chip.perm-full { color: var(--amber); }
+.chip.perm-plan { color: #6f9df0; }
 .ring { width: 26px; height: 26px; display: grid; place-items: center; border-radius: 6px; color: var(--text-3); flex: none; }
 .ring:hover { background: var(--surface-2); color: var(--text); }
 .ring.warm { color: var(--amber); }

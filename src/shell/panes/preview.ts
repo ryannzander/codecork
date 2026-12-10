@@ -1,4 +1,5 @@
 /** The running app, live. Hold the selection key and drag a box over anything in it to change it. */
+import { chords, runCombo } from "../commands";
 import { h, iconBtn } from "../dom";
 import { icons } from "../icons";
 import { ask, menu, toast } from "../menu";
@@ -54,6 +55,15 @@ class PreviewView implements PaneView {
       }
     });
     this.addr.addEventListener("focus", () => this.addr.select());
+    // Shortcuts pressed while the previewed page has the keyboard come back from the script inside it.
+    const onMessage = (e: MessageEvent): void => {
+      const d = e.data as { codecork?: string; combo?: unknown } | null;
+      if (e.source !== this.frame.contentWindow || !d || typeof d.codecork !== "string") return;
+      if (d.codecork === "ready") this.frame.contentWindow?.postMessage({ codecork: "chords", chords: chords() }, "*");
+      else if (d.codecork === "chord" && typeof d.combo === "string") runCombo(d.combo);
+    };
+    window.addEventListener("message", onMessage);
+    this.offs.push(() => window.removeEventListener("message", onMessage));
     this.offs.push(
       changed.on(() => this.render()),
       on<{ url: string }>("preview", "url", ({ url }) => {

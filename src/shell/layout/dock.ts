@@ -405,6 +405,8 @@ export class Dock {
 
   private tabDown(e: PointerEvent, pane: string, tab: HTMLElement): void {
     if (e.button !== 0) return;
+    // No text selection and no native drag while a tab is being moved.
+    e.preventDefault();
     this.apply(tree.activate(this.layoutValue, pane), { animate: false, focus: true });
     const startX = e.clientX;
     const startY = e.clientY;

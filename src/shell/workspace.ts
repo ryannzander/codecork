@@ -44,7 +44,8 @@ export function defaultLayout(chat?: string): Layout {
   return first ? tree.focusGroup(l, first.id) : l;
 }
 
-const persist = debounce((l: Layout) => save(projectKey("layout"), l), 300);
+// `save` batches its own writes and flushes them when the window closes.
+const persist = (l: Layout): void => save(projectKey("layout"), l);
 
 /** Restores this project's layout, or builds the default one around the active chat. */
 export async function loadLayout(): Promise<void> {
@@ -76,7 +77,6 @@ dock.changed.on((l) => {
   if (state.project) persist(l);
 });
 projectChanged.on(() => {
-  persist.cancel();
   void loadLayout();
 });
 

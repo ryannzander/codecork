@@ -155,7 +155,17 @@ try {
       resources: process.resourcesPath,
     };
   });
-  check("one window, at least 720x480, dark before paint", win.count === 1 && win.min[0] === 720 && win.min[1] === 480 && win.background.toLowerCase() === "#0c0c0e", JSON.stringify(win));
+  check("one window, at least 720x480", win.count === 1 && win.min[0] === 720 && win.min[1] === 480, JSON.stringify(win));
+  // The window's own background follows the page, so a resize never flashes another colour.
+  const pageColour = () =>
+    page.evaluate(() => {
+      const m = /^rgba?\((\d+), (\d+), (\d+)/.exec(getComputedStyle(document.body).backgroundColor);
+      return m ? `#${[m[1], m[2], m[3]].map((v) => Number(v).toString(16).padStart(2, "0")).join("")}` : null;
+    });
+  const windowColour = async () => (await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getBackgroundColor())).toLowerCase();
+  const matched = () => until("the window background", async () => ((await windowColour()) === (await pageColour()) ? windowColour() : null), 5000).catch(() => null);
+  const dark = await matched();
+  check("window background matches the page", dark !== null, `page ${await pageColour()}, window ${await windowColour()}`);
   check("renderer is isolated and sandboxed", win.isolated);
   check("--user-data-dir is where the data goes", fs.realpathSync(win.userData) === userData && fs.existsSync(path.join(userData, "logs", "main.log")), win.userData);
   check("menu only on macOS", win.menu === (process.platform === "darwin"));
@@ -165,6 +175,10 @@ try {
   const call = await connect(page);
   const state = await call("app", "state");
   check("host reports the desktop app", state.desktop === true && state.version === version, `${state.version} desktop=${state.desktop}`);
+  await call("app", "settings", { theme: "light" });
+  const light = await until("the light theme", async () => ((await pageColour()) !== dark ? matched() : null), 5000).catch(() => null);
+  check("window background follows a theme change", light !== null && light !== dark, `dark ${dark}, light ${light}`);
+  await call("app", "settings", { theme: "dark" });
   const zoomed = await call("native", "zoom", 0.5);
   const level = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.getZoomLevel());
   check("native.zoom changes the zoom", zoomed === 0.5 && Math.abs(level - 0.5) < 0.01, `returned ${zoomed}, window at ${level}`);

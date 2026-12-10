@@ -3,6 +3,7 @@
  * proxy and the dev server, wired together. It knows nothing about Electron or
  * HTTP; the server hands it calls and it hands back state and events.
  */
+import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -87,6 +88,15 @@ export class App {
   private disposed = false;
   private contexts = new Map<string, string>();
   readonly log: (line: string) => void;
+  /**
+   * What services hook into:
+   *   "project" (dir | null)   the open project changed
+   *   "session-closed" (dir)   a project's session ended (closed, or reaped in the background)
+   *   "turn-end" (dir, chat)   the agent finished a turn in that project
+   *   "edited" (dir, file)     the agent or the code pane changed a file
+   *   "dispose" ()             the app is quitting
+   */
+  readonly hooks = new EventEmitter();
 
   constructor(readonly opts: AppOptions) {
     this.log = opts.log ?? (() => undefined);
@@ -266,6 +276,7 @@ export class App {
     const overlayFile = path.join(this.opts.dist, "overlay.js");
     const editor = new AppEditor(dir, (name, data) => {
       if (this.current === dir) this.push("editor", name, data);
+      if (name === "changed" || name === "removed") this.hooks.emit("edited", dir, (data as { file: string }).file);
     });
     const proxy = new PreviewProxy({
       // Port 9 (discard) until the dev server has a port: the shell shows its own waiting state meanwhile.
@@ -344,6 +355,7 @@ export class App {
     const s = this.sessions.get(dir);
     if (!s) return;
     this.sessions.delete(dir);
+    this.hooks.emit("session-closed", dir);
     s.chats.flush();
     s.tasks.dispose();
     await Promise.all([s.proxy.stop(), s.dev?.stop()]).catch(() => undefined);
@@ -383,6 +395,7 @@ export class App {
         else if (e.state === "done") this.problem = undefined;
         this.emit(s, { type: "end", chat, turn: e.turn, state: e.state, detail: e.detail, ms: e.ms, undoable: e.undoable });
         s.turns.delete(e.turn);
+        this.hooks.emit("turn-end", s.root, chat);
         this.pushState();
         // The next queued message, once the engine has let go of the turn.
         setTimeout(() => this.drain(s, chat), 0);
@@ -540,6 +553,7 @@ export class App {
     this.store.touch(dir);
     this.store.setLast(dir);
     this.current = dir;
+    this.hooks.emit("project", dir);
     this.reap();
     this.pushState();
     try {
@@ -547,7 +561,10 @@ export class App {
       if (this.current === dir) void this.startPreview(s);
     } catch (err) {
       this.log(`failed to start ${dir}: ${(err as Error).stack ?? err}`);
-      if (this.current === dir) this.current = null;
+      if (this.current === dir) {
+        this.current = null;
+        this.hooks.emit("project", null);
+      }
       this.pushState();
       return { error: `Could not open the project: ${(err as Error).message}` };
     }
@@ -557,6 +574,7 @@ export class App {
 
   async closeProject(): Promise<void> {
     this.current = null;
+    this.hooks.emit("project", null);
     this.store.setLast(undefined);
     this.reap();
     this.pushState();
@@ -769,6 +787,7 @@ export class App {
   async dispose(): Promise<void> {
     if (this.disposed) return;
     this.disposed = true;
+    this.hooks.emit("dispose");
     this.store.flush();
     this.ui.flush();
     await Promise.all([...this.sessions.keys()].map((dir) => this.disposeSession(dir)));

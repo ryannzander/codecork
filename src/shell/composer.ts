@@ -545,7 +545,7 @@ export function createComposer(opts: ComposerOptions): Composer {
     modelChip.innerHTML = `<span>${esc(info.name)}<span class="dim">${esc(effort)}</span></span>${icons.chevron}`;
     const icon: Record<Permission, string> = { ask: icons.shield, auto: icons.bolt, full: icons.warn, plan: icons.list };
     permChip.innerHTML = `${icon[cfg.permission]}<span>${esc(PERMISSION_LABEL[cfg.permission])}</span>`;
-    permChip.className = `chip perm ${cfg.permission}`;
+    permChip.className = `chip perm perm-${cfg.permission}`;
     input.placeholder = opts.placeholder();
     renderRing();
     renderSend();

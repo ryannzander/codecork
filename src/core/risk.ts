@@ -14,7 +14,7 @@ const RISKY: { test: RegExp; why: string }[] = [
   { test: /\b(rmdir|shred|mkfs\w*|fdisk|diskutil)\b/, why: "deletes or reformats" },
   { test: /\bdd\s+[^|;]*\bof=/, why: "writes to a device" },
   { test: new RegExp(`${GIT}push\\b`), why: "publishes commits" },
-  { test: new RegExp(`${GIT}(reset\\s+--hard|clean\\b|checkout\\s+(--\\s|\\.(\\s|$))|restore\\b|rebase\\b|branch\\s+-D)`), why: "discards local work" },
+  { test: new RegExp(`${GIT}(reset\\s+--hard|clean\\b|checkout\\s+(--\\s|\\.([\\s;&|)]|$))|restore\\b|rebase\\b|branch\\s+-D)`), why: "discards local work" },
   { test: /\b(npm|pnpm|yarn|bun)\s+publish\b/, why: "publishes a package" },
   { test: /\b(curl|wget)\b[^|;]*\|\s*(sudo\s+)?((ba|z|fi|da|k)?sh|python[23]?|node|perl|ruby)\b/, why: "runs a downloaded script" },
   { test: /\b(shutdown|reboot|halt|poweroff|killall|pkill)\b/, why: "stops other programs" },

@@ -3,6 +3,7 @@
  * box around something, type the change, Enter. Idle cost is a few passive listeners.
  */
 import { domToJpeg } from "modern-screenshot";
+import { comboOf } from "../core/keys";
 import { WS_PATH, type Crop, type ElementInfo, type HostMessage, type Modifier, type OverlayMessage } from "../core/protocol";
 import { bounds, CLICK_SLOP, rectPath, type Point } from "./geometry";
 import { ancestorStamps, describe, refind, select } from "./select";
@@ -169,6 +170,31 @@ function main(): void {
   window.addEventListener("blur", () => {
     if (!drawing) ui.arm(false);
   });
+
+  // The app's own shortcuts (close tab, switch pane, command palette…) must keep working while the
+  // previewed page has the keyboard. The window says which ones it has; those are handed back to it.
+  let chords = new Set<string>();
+  const framed = window.parent !== window;
+  if (framed) {
+    window.addEventListener("message", (e) => {
+      const d = e.data as { codecork?: string; chords?: unknown } | null;
+      if (e.source !== window.parent || !d || d.codecork !== "chords" || !Array.isArray(d.chords)) return;
+      chords = new Set(d.chords.filter((c): c is string => typeof c === "string").slice(0, 400));
+    });
+    window.parent.postMessage({ codecork: "ready" }, "*");
+    window.addEventListener(
+      "keydown",
+      (e) => {
+        if (!chords.size || e.isComposing) return;
+        const combo = comboOf(e);
+        if (!chords.has(combo)) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        window.parent.postMessage({ codecork: "chord", combo }, "*");
+      },
+      true,
+    );
+  }
 
   // Undo from the preview: the editor does not have focus here, so forward it.
   window.addEventListener(

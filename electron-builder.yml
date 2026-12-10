@@ -2,7 +2,6 @@
 # .github/workflows/build.yml builds every platform.
 appId: dev.codecork.app
 productName: CodeCork
-copyright: Copyright © CodeCork
 
 directories:
   output: release

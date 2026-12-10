@@ -1,6 +1,6 @@
 /** What the window knows: the host's state, the chats it has open, and its own saved bits (layout, drafts). */
 import { applyEvent, type Chat, type ChatEvent } from "../core/chat";
-import { debounce, Emitter } from "./dom";
+import { Emitter } from "./dom";
 import type { AppState, Boot } from "./protocol";
 import { app, chatEvent, connection, reconnected, stateChanged } from "./rpc";
 
@@ -88,7 +88,13 @@ connection.on((up) => {
 // ---- saved window state ---------------------------------------------------------
 
 const ui: Record<string, unknown> = boot.ui ?? {};
-const writers = new Map<string, ReturnType<typeof debounce<[unknown]>>>();
+/** Per key: the value waiting to be written while the last write cools down. */
+const pending = new Map<string, { value: unknown; dirty: boolean }>();
+const WRITE_GAP = 150;
+
+function write(key: string, value: unknown): void {
+  void app.saveUi(key, value).catch(() => undefined);
+}
 
 /** A value saved earlier with `save`, or the fallback. */
 export function saved<T>(key: string, fallback: T): T {
@@ -96,20 +102,39 @@ export function saved<T>(key: string, fallback: T): T {
   return v === undefined || v === null ? fallback : (v as T);
 }
 
-/** Keeps a value across restarts. Writes are batched per key. */
+/**
+ * Keeps a value across restarts. The first change is written at once and later ones at most every
+ * 150 ms, so closing the window right after a change does not lose it.
+ */
 export function save(key: string, value: unknown): void {
   if (value === undefined || value === null) delete ui[key];
   else ui[key] = value;
-  let writer = writers.get(key);
-  if (!writer) {
-    writer = debounce((v: unknown) => void app.saveUi(key, v).catch(() => undefined), 400);
-    writers.set(key, writer);
+  const slot = pending.get(key);
+  if (slot) {
+    slot.value = value ?? null;
+    slot.dirty = true;
+    return;
   }
-  writer(value ?? null);
+  const mine = { value: value ?? null, dirty: false };
+  pending.set(key, mine);
+  write(key, mine.value);
+  const cool = (): void => {
+    if (!mine.dirty) {
+      pending.delete(key);
+      return;
+    }
+    mine.dirty = false;
+    write(key, mine.value);
+    window.setTimeout(cool, WRITE_GAP);
+  };
+  window.setTimeout(cool, WRITE_GAP);
 }
 
 window.addEventListener("pagehide", () => {
-  for (const w of writers.values()) w.flush();
+  for (const [key, slot] of pending) {
+    if (slot.dirty) write(key, slot.value);
+    slot.dirty = false;
+  }
 });
 
 /** A key that belongs to the open project, so each project keeps its own layout. */
