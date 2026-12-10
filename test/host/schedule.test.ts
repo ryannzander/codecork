@@ -216,7 +216,9 @@ describe("a scheduled run", () => {
     expect(proc?.cwd).toBe(r.project);
     expect(flag(proc, "--model")).toBe("haiku");
     expect(flag(proc, "--effort")).toBe("low");
-    expect(flag(proc, "--tools")).toBe("Read,Grep,Glob,WebFetch,WebSearch");
+    // "Plan only": the tools that run commands or write files are taken away.
+    expect(flag(proc, "--disallowedTools")).toContain("Bash");
+    expect(flag(proc, "--disallowedTools")).toContain("Write");
     const heard = log.users().find((u) => u.text?.includes("nightly-marker"))!.text!;
     expect(heard).toMatch(/sent by the scheduled task "Nightly check"/);
     expect(heard).toMatch(/Nobody may be at the keyboard/);

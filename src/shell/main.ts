@@ -117,7 +117,8 @@ register(
 /** The oldest question the agent is waiting on, in any open chat. */
 function pendingAsk(): { chat: string; ask: string } | null {
   for (const c of state.chats) {
-    if (!c.waiting) continue;
+    // The thread itself is asked, not the chat's "waiting" mark: the mark arrives a moment after the question
+    // does, and a key pressed in between must still answer it.
     const chat = getChat(c.id);
     for (const item of chat?.items ?? []) {
       if (item.kind !== "agent" || item.state !== "running") continue;
