@@ -109,10 +109,18 @@ test.describe("windows by mouse", () => {
     await expect(app.tab("preview")).toHaveCount(0);
     s = await after(app);
     expect(all(s)).not.toContain("preview");
-    // A middle click elsewhere in the strip closes nothing.
+    // A middle click elsewhere in the strip closes nothing, and the keyboard stays in that pane.
     await app.group(groupOf(s, "logs").id).locator(".tab-fill").click({ button: "middle" });
     s = await after(app);
     expect(tabs(groupOf(s, "logs"))).toEqual(["term:1", "logs"]);
+    expect(focused(s).active).toBe("logs");
+    // So does a plain click on the empty part of a strip: the pane comes forward with the keyboard in it.
+    await app.group(s.groups.find((g) => g.active.startsWith("chat:"))!.id).locator(".tab-fill").click();
+    s = await after(app);
+    expect(s.focus.label).toBe("Message");
+    await app.group(groupOf(s, "logs").id).locator(".tab-fill").click();
+    s = await after(app);
+    expect(focused(s).active).toBe("logs");
   });
 
   test("closing the tab of the only chat by mouse leaves a chat to type into", async ({ app }) => {
@@ -480,12 +488,13 @@ test.describe("windows by mouse", () => {
     expect(tabs(groupOf(s, "term:2"))).toEqual(["term:2"]);
     expect(live(s).length).toBe(live(start).length);
 
-    // Escape closes the menu and changes nothing.
+    // Escape closes the menu, changes nothing, and the keyboard is in the pane whose tab was pressed.
     await app.tab("preview").click({ button: "right" });
     await expect(app.page.locator(".menu")).toBeVisible();
     await app.page.keyboard.press("Escape");
     await expect(app.page.locator(".menu")).toHaveCount(0);
-    await app.layout();
+    s = await after(app);
+    expect(focused(s).active).toBe("preview");
   });
 
   test("when there is no room for another pane the tab stays put and the window says why", async ({ app }) => {
@@ -498,6 +507,7 @@ test.describe("windows by mouse", () => {
     for (let i = 0; i < 8 && !refused; i++) {
       const before = live(s).length;
       await app.press("mod+shift+j");
+      await expect(app.tab(`term:${i + 3}`)).toBeVisible();
       await app.press("mod+\\");
       s = await app.layout();
       refused = live(s).length === before;

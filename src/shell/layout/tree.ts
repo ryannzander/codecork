@@ -503,7 +503,7 @@ function need(n: Node, minW: number, minH: number): { w: number; h: number } {
 export function fits(layout: Layout, width: number, height: number, minW: number, minH: number): boolean {
   if (!layout.root) return true;
   const n = need(layout.root, minW, minH);
-  return n.w <= width + 0.5 && n.h <= height + 0.5;
+  return n.w <= width + 1e-6 && n.h <= height + 1e-6;
 }
 
 /**
@@ -523,7 +523,8 @@ export function fit(layout: Layout, width: number, height: number, minW: number,
       return (row ? m.w : m.h) / extent;
     });
     const total = mins.reduce((a, b) => a + b, 0);
-    if (total <= 1 && n.sizes.some((s, i) => s < mins[i]! - 1e-9)) {
+    // The room handed down by the split above is a product of fractions: allow for its rounding.
+    if (total <= 1 + 1e-9 && n.sizes.some((s, i) => s < mins[i]! - 1e-9)) {
       const over = n.sizes.map((s, i) => Math.max(0, s - mins[i]!));
       const spare = 1 - total;
       const sum = over.reduce((a, b) => a + b, 0);

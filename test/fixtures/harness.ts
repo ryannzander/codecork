@@ -54,8 +54,24 @@ delete process.env.CODECORK_DEV;
 afterAll(async () => {
   // Children that were told to stop may still be on their way out and writing.
   await sleep(20);
-  for (const dir of made.splice(0)) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+  for (const dir of made.splice(0)) await remove(dir);
 });
+
+/**
+ * Removes a folder, waiting for it to be let go: on Windows a process that was just told to stop still holds its
+ * working folder for a moment, and Node's own retry there does not wait for that.
+ */
+export async function remove(dir: string): Promise<void> {
+  for (let tries = 0; ; tries++) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+      return;
+    } catch (err) {
+      if (tries >= 100 || !["EBUSY", "EPERM", "ENOTEMPTY"].includes((err as NodeJS.ErrnoException).code ?? "")) throw err;
+      await sleep(100);
+    }
+  }
+}
 
 /** No lone surrogate halves: what `String.prototype.isWellFormed` answers, without needing the es2024 lib. */
 export function wellFormedText(text: string): boolean {
@@ -153,8 +169,11 @@ export class FakeLog {
 
   /** The start record of the process that received the message containing `needle`. */
   procOf(needle: string): FakeRecord | undefined {
-    const user = this.users().find((u) => u.text?.includes(needle));
-    return user && this.starts().find((s) => s.pid === user.pid);
+    const all = this.all();
+    const at = all.findIndex((r) => r.event === "user" && r.text?.includes(needle));
+    // The nearest start before the message: Windows hands a finished process's number to the next one.
+    for (let i = at; i >= 0; i--) if (all[i]!.event === "start" && all[i]!.pid === all[at]!.pid) return all[i];
+    return undefined;
   }
 
   /** The value following a flag in a process's arguments. */

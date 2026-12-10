@@ -88,7 +88,7 @@ Everything is a tab: chats, the preview, files, diffs, terminals. Drag a tab ont
 | Settings | Mod+, |
 | Allow / deny what the agent is asking | Mod+Shift+Y / Mod+Shift+U |
 | Dictate | Mod+Shift+D |
-| Send the message to the cloud instead | Mod+Shift+Enter |
+| Send the message to the cloud instead | Mod+Alt+Enter |
 
 The shortcuts keep working while the preview or a terminal has the keyboard. The full list is in Settings.
 

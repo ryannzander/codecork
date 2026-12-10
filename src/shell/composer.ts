@@ -132,7 +132,7 @@ export function createComposer(opts: ComposerOptions): Composer {
   input.addEventListener("keydown", (e) => {
     if (e.isComposing) return;
     if (mentionKey(e)) return;
-    if (e.key === "Enter" && e.shiftKey && (e.metaKey || e.ctrlKey) && !e.altKey) {
+    if (e.key === "Enter" && e.altKey && (e.metaKey || e.ctrlKey) && !e.shiftKey) {
       // Hand the message to Claude Code in the cloud instead of running it here.
       e.preventDefault();
       const text = input.value.trim();

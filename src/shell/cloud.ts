@@ -385,7 +385,8 @@ function create(): View {
     notices.replaceChildren(
       ...(loadError ? [problemBox({ code: "failed", message: "Could not reach the cloud service", fix: loadError }, [h("button", { type: "button", class: "btn", onclick: () => void load({ checks: true, fresh: true }) }, "Try again")])] : []),
       ...(failed ? [problemBox(failed.problem, retry)] : []),
-      ...blocks.map(checkRow),
+      // A start that failed for a reason the checks already name would say it twice.
+      ...blocks.filter((c) => c.title !== failed?.problem.message).map(checkRow),
       ...warns.map(checkRow),
     );
 

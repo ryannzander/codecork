@@ -10,7 +10,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { Chat, ChatEvent } from "../../src/core/chat";
 import { toMarkdown } from "../../src/host/app";
 import type { AppState } from "../../src/shell/protocol";
-import { alive, FAKE, FakeLog, HOME, makeProject, PAGE, sleep, tmp, waitFor } from "../fixtures/harness";
+import { alive, FAKE, FakeLog, HOME, makeProject, PAGE, remove, sleep, tmp, waitFor } from "../fixtures/harness";
 import { TestHost } from "../fixtures/host";
 
 const log = new FakeLog();
@@ -262,7 +262,7 @@ describe("opening projects", () => {
     const gone = makeProject();
     await host.open(gone);
     await host.call("closeProject");
-    fs.rmSync(gone, { recursive: true, maxRetries: 20, retryDelay: 100 });
+    await remove(gone);
     expect(host.state().projects).toEqual([]);
     expect(host.app.store.recents().map((p) => p.path)).toEqual([gone]);
     expect(await host.call("openProject", gone)).toEqual({ error: "That folder no longer exists" });
@@ -1129,7 +1129,7 @@ describe("shutting down and coming back", () => {
     expect(json(path.join(host.dataDir, "ui.json"))).toEqual({ layout: { split: 0.3 } });
 
     // Whatever was still on its way out when the app closed must not bring the data folder back.
-    fs.rmSync(host.dataDir, { recursive: true, maxRetries: 20, retryDelay: 100 });
+    await remove(host.dataDir);
     await sleep(1000);
     expect(fs.existsSync(host.dataDir)).toBe(false);
     // Stopping again, or calling in afterwards, is harmless.
@@ -1202,7 +1202,7 @@ describe("shutting down and coming back", () => {
     const other = makeProject();
     await first.open(gone);
     await first.stop();
-    fs.rmSync(gone, { recursive: true, maxRetries: 20, retryDelay: 100 });
+    await remove(gone);
 
     const second = await TestHost.start({ dataDir, keepSettings: true });
     await second.app.restore();

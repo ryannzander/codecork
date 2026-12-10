@@ -36,8 +36,10 @@ export function openPalette(mode: PaletteMode = "all"): void {
   const done = (then?: () => void): void => {
     backdrop.remove();
     close = null;
-    if (then) then();
-    else restore?.focus?.();
+    // The keyboard goes back to where it was first: a command that does not move it then leaves it there,
+    // instead of nowhere.
+    restore?.focus?.();
+    then?.();
   };
   close = () => done();
 

@@ -714,6 +714,8 @@ export interface Allowed {
 export class AppPage {
   /** Script errors and console errors seen so far. */
   readonly errors: string[] = [];
+  /** Set when the page was asked for reduced motion: the dock is then in place at once, with nothing to wait out. */
+  still = false;
   private readonly allowed: Allowed[] = [];
 
   constructor(
@@ -791,7 +793,7 @@ export class AppPage {
       const now = JSON.stringify([s.groups, s.panes, s.sashes, s.maxed]);
       // The first frame of a new group is transparent; it is settled once it has faded in.
       const entering = await this.page.evaluate(() => !!document.querySelector(".dock .group.enter"));
-      same = now === last && !s.animating && !entering ? same + 1 : 0;
+      same = now === last && (this.still || (!s.animating && !entering)) ? same + 1 : 0;
       last = now;
       if (same >= 2) return s;
       if (Date.now() - started > 5000) throw new Error("the dock never stopped moving");

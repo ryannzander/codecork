@@ -12,6 +12,19 @@ import { isEmptyDir, scaffold, slug, uniqueDir } from "../../src/core/scaffold";
 import { TaskManager, type Journal } from "../../src/core/tasks";
 
 const FAKE = path.resolve(__dirname, process.platform === "win32" ? "../fixtures/fake-claude.cmd" : "../fixtures/fake-claude");
+
+/** Removes a folder, waiting while a process that was just stopped still holds it (Windows). */
+async function remove(dir: string): Promise<void> {
+  for (let tries = 0; ; tries++) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+      return;
+    } catch (err) {
+      if (tries >= 100 || !["EBUSY", "EPERM", "ENOTEMPTY"].includes((err as NodeJS.ErrnoException).code ?? "")) throw err;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+  }
+}
 const PAGE = `export default function Home() {
   return (
     <main className="p-6">
@@ -141,9 +154,9 @@ describe("chat turns", () => {
     await tasks.start();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     tasks.dispose();
-    fs.rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+    await remove(root);
   });
 
   it("streams text, edits through the tools and journals every step", async () => {

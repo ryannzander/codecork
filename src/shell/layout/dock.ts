@@ -104,7 +104,11 @@ export class Dock {
     const { kind, arg } = splitId(pane);
     void kind;
     const ok = await (kindOf(pane)?.canClose?.(arg) ?? true);
-    if (!ok) return;
+    if (!ok) {
+      // The press that asked may have left the keyboard on the tab's close button.
+      this.focusActive();
+      return;
+    }
     this.apply(tree.close(this.layoutValue, pane), { animate: true, focus: true });
   }
 
@@ -209,6 +213,12 @@ export class Dock {
     this.layer.append(wrap);
     wrap.addEventListener("pointerdown", () => this.apply(tree.activate(this.layoutValue, pane), { animate: false, focus: false }), true);
     wrap.addEventListener("focusin", () => this.apply(tree.activate(this.layoutValue, pane), { animate: false, focus: false }));
+    // A click on a part of the pane that takes no keyboard (a margin, the edge of a toolbar) still means
+    // "this pane": its main control gets the keyboard, unless the click was selecting text.
+    wrap.addEventListener("click", () => {
+      if (document.activeElement !== document.body || !(window.getSelection()?.isCollapsed ?? true)) return;
+      this.mounted.get(pane)?.view?.focus?.();
+    });
     const kind = kindOf(pane);
     if (!kind) {
       wrap.append(h("div", { class: "pane-missing" }, "This tab cannot be shown."));
@@ -256,6 +266,15 @@ export class Dock {
         this.frames.set(g.id, frame);
         this.framesEl.append(el);
         el.addEventListener("pointerdown", () => this.apply(tree.focusGroup(this.layoutValue, g.id), { animate: false, focus: false }), true);
+        // A press anywhere on the strip brings the group forward and puts the keyboard in its pane.
+        // Without this the press would leave the group looking focused and the keyboard nowhere.
+        tabs.addEventListener("pointerdown", (e) => {
+          if ((e.target as HTMLElement).closest("button")) return;
+          this.apply(tree.focusGroup(this.layoutValue, g.id), { animate: false, focus: true });
+        });
+        tabs.addEventListener("mousedown", (e) => {
+          if (!(e.target as HTMLElement).closest("button")) e.preventDefault();
+        });
         tabs.addEventListener("dblclick", (e) => {
           if ((e.target as HTMLElement).closest("button.tab-x, .tab-actions")) return;
           this.apply(tree.toggleMax(this.layoutValue, g.id), { animate: true, focus: true });
