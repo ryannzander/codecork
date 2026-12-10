@@ -41,7 +41,27 @@ textarea::placeholder { color: #6a6a6a; }
 .toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); background: #161616; color: #e4e4e4;
   border-radius: 999px; padding: 6px 14px; font-size: 12px; box-shadow: 0 6px 20px rgba(0,0,0,.3); transition: opacity .3s; }
 @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
-@media (prefers-reduced-motion: reduce) { .ring, .pill i { animation: none; } }
+/* Arrivals: the box for typing grows out of the selection, the ring closes in on what was chosen, the chip rises,
+   and "done" lands with one small beat. Same times and curves as the app's own (src/shell/style/motion.css). */
+.popup { transition: opacity .14s ease-out, transform .22s cubic-bezier(.25, 1, .5, 1); transform-origin: 50% 0; }
+.ring { transition: border-color .22s ease-out, opacity .14s ease-out, transform .22s cubic-bezier(.25, 1, .5, 1); }
+.pill { transition: opacity .14s ease-out, transform .22s cubic-bezier(.25, 1, .5, 1); }
+.pill i { transition: background-color .22s ease-out; }
+.toast { transition: opacity .22s ease-out, transform .22s cubic-bezier(.25, 1, .5, 1); }
+@starting-style {
+  .popup { opacity: 0; transform: translateY(-4px) scale(.96); }
+  .ring { opacity: 0; transform: scale(1.03); }
+  .pill { opacity: 0; transform: translateY(4px); }
+  .toast { opacity: 0; transform: translateX(-50%) translateY(8px); }
+}
+.done .pill i { animation: landed .36s cubic-bezier(.3, 1.4, .5, 1); }
+@keyframes landed { from { transform: scale(.4); } }
+@media (prefers-reduced-motion: reduce) {
+  .ring, .pill i, .done .pill i { animation: none; }
+  .popup, .ring, .pill, .toast { transition: opacity .09s linear; transform: none; }
+  .toast { transform: translateX(-50%); }
+  @starting-style { .popup, .ring, .pill { transform: none; } .toast { transform: translateX(-50%); } }
+}
 `;
 
 const LABELS: Record<TaskState, string> = {

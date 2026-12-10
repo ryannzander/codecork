@@ -4,6 +4,7 @@ import { all as allCommands, pretty } from "./commands";
 import { debounce, h } from "./dom";
 import { icons } from "./icons";
 import { keepTabInside, toast } from "./menu";
+import { leave } from "./motion";
 import type { AppSettings } from "./protocol";
 import { app, call } from "./rpc";
 import { changed, state } from "./store";
@@ -110,6 +111,7 @@ export function openSettings(): void {
       "Appearance",
       row("Theme", "", select("theme", [["dark", "Dark"], ["light", "Light"], ["system", "Match the system"]])),
       row("Code and terminal text size", "", number("fontSize", 10, 24)),
+      row("Reduce motion", "Things appear in place instead of sliding and growing.", select("reduceMotion", [["system", "Match the system"], ["on", "On"], ["off", "Off"]])),
     ),
     section(
       "Editor and terminal",
@@ -162,7 +164,7 @@ export function openSettings(): void {
   const restore = document.activeElement as HTMLElement | null;
   const done = (): void => {
     (document.activeElement as HTMLElement | null)?.blur?.();
-    backdrop.remove();
+    leave(backdrop);
     off();
     close = null;
     restore?.focus?.();

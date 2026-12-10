@@ -478,6 +478,7 @@ export const BASE_SETTINGS = {
   autosave: true,
   voiceModel: "base",
   shell: "",
+  reduceMotion: "system",
 };
 
 // ---- the window layout, read back from the DOM ------------------------------------------
@@ -537,8 +538,9 @@ function snapshotInPage(): LayoutSnap {
     const b = el.getBoundingClientRect();
     return { x: b.x, y: b.y, w: b.width, h: b.height };
   };
-  const groups = [...dock.querySelectorAll<HTMLElement>(":scope > .dock-frames > .group")].map((g) => {
-    const tabs = [...g.querySelectorAll<HTMLElement>(".tabs > .tab")].map((t) => ({
+  // What is on its way out (a closed pane sliding away, the picture of a closed tab) is no longer part of the layout.
+  const groups = [...dock.querySelectorAll<HTMLElement>(":scope > .dock-frames > .group:not([data-leaving])")].map((g) => {
+    const tabs = [...g.querySelectorAll<HTMLElement>(".tabs > .tab:not(.ghost)")].map((t) => ({
       pane: t.dataset.pane ?? "",
       title: t.querySelector(".tab-title")?.textContent ?? "",
       active: t.classList.contains("active"),
@@ -547,7 +549,7 @@ function snapshotInPage(): LayoutSnap {
     }));
     return { id: g.dataset.group ?? "", rect: box(g), focused: g.classList.contains("focused"), gone: g.classList.contains("gone"), tabs, active: tabs.find((t) => t.active)?.pane ?? "" };
   });
-  const panes = [...dock.querySelectorAll<HTMLElement>(":scope > .dock-panes > .pane")].map((p) => ({
+  const panes = [...dock.querySelectorAll<HTMLElement>(":scope > .dock-panes > .pane:not([data-leaving])")].map((p) => ({
     pane: p.dataset.pane ?? "",
     kind: p.dataset.kind ?? "",
     active: p.classList.contains("active"),
@@ -567,7 +569,7 @@ function snapshotInPage(): LayoutSnap {
     panes,
     sashes,
     hint: hint && !hint.hidden ? box(hint) : null,
-    ghosts: document.querySelectorAll(".tab-ghost").length,
+    ghosts: document.querySelectorAll(".tab-ghost:not([data-leaving])").length,
     focus: {
       tag: a?.tagName ?? "",
       pane: a?.closest<HTMLElement>(".pane")?.dataset.pane ?? null,
@@ -783,6 +785,20 @@ export class AppPage {
     return this.page.evaluate(snapshotInPage);
   }
 
+  /** True while anything in the window is on its way somewhere (the app says so itself: src/shell/motion.ts). */
+  moving(): Promise<boolean> {
+    return this.page.evaluate(() => (window as unknown as { __motion?: { busy(): boolean } }).__motion?.busy() ?? false);
+  }
+
+  /** Waits until nothing is moving: every arrival has landed and everything that was leaving has gone. */
+  async rest(timeout = 5000): Promise<void> {
+    const started = Date.now();
+    while (await this.moving()) {
+      if (Date.now() - started > timeout) throw new Error("the window never came to rest");
+      await this.page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
+    }
+  }
+
   /** Waits for the dock to stop moving (its animations are done) and returns what it looks like. */
   async settled(): Promise<LayoutSnap> {
     let last = "";
@@ -791,13 +807,8 @@ export class AppPage {
     for (;;) {
       const s = await this.snap();
       const now = JSON.stringify([s.groups, s.panes, s.sashes, s.maxed]);
-      // A new group fades in, and groups glide to their places: it is settled once nothing is on its way.
-      const moving = await this.page.evaluate(() => {
-        const dock = document.querySelector(".dock");
-        if (!dock) return false;
-        const gliding = dock.getAnimations({ subtree: true }).some((a) => a instanceof CSSTransition && a.effect instanceof KeyframeEffect && !!a.effect.target?.matches(".group, .pane, .sash, .drop-hint"));
-        return gliding || !!dock.querySelector(".group.enter");
-      });
+      // Panes glide to their places, new ones arrive and closed ones leave: it is settled once nothing is on its way.
+      const moving = await this.moving();
       same = now === last && !moving && (this.still || !s.animating) ? same + 1 : 0;
       last = now;
       if (same >= 2) return s;
@@ -819,11 +830,11 @@ export class AppPage {
   }
 
   pane(pane: string): Locator {
-    return this.page.locator(`.dock-panes > .pane[data-pane="${cssEscape(pane)}"]`);
+    return this.page.locator(`.dock-panes > .pane[data-pane="${cssEscape(pane)}"]:not([data-leaving])`);
   }
 
   group(id: string): Locator {
-    return this.page.locator(`.dock .group[data-group="${cssEscape(id)}"]`);
+    return this.page.locator(`.dock .group[data-group="${cssEscape(id)}"]:not([data-leaving])`);
   }
 
   // ---- commands -------------------------------------------------------------------------------
@@ -952,11 +963,12 @@ export const test = base.extend<TestFixtures, WorkerFixtures>({
     if (unexpected.length && info.status === info.expectedStatus) throw new Error(`a second window reported errors:\n  ${unexpected.join("\n  ")}`);
   },
 
-  launch: async ({ browser }, use, info) => {
+  launch: async ({ browser, contextOptions }, use, info) => {
     const started: { server: AppServer; app: AppPage; close: () => Promise<void> }[] = [];
     await use(async (opts = {}) => {
       const server = await AppServer.start(opts);
-      const context = await browser.newContext({ viewport: opts.viewport ?? { width: 1440, height: 900 } });
+      // The same motion setting as every other window in the run (playwright.config.ts).
+      const context = await browser.newContext({ reducedMotion: contextOptions.reducedMotion, viewport: opts.viewport ?? { width: 1440, height: 900 } });
       const app = new AppPage(await context.newPage(), server);
       started.push({ server, app, close: () => context.close() });
       await app.open();

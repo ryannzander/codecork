@@ -38,6 +38,8 @@ export interface AppSettings {
   voiceModel: "tiny" | "base" | "small";
   /** Program the terminal runs; empty means the login shell. */
   shell: string;
+  /** Leave out movement in the interface: follow the system's setting, always, or never. */
+  reduceMotion: "system" | "on" | "off";
 }
 
 export function defaultSettings(): AppSettings {
@@ -60,6 +62,7 @@ export function defaultSettings(): AppSettings {
     autosave: true,
     voiceModel: "base",
     shell: "",
+    reduceMotion: "system",
   };
 }
 
@@ -91,6 +94,7 @@ export function sanitize(raw: unknown, base: AppSettings = defaultSettings()): A
   pick("modifier", MODIFIERS);
   pick("theme", ["dark", "light", "system"] as const);
   pick("voiceModel", ["tiny", "base", "small"] as const);
+  pick("reduceMotion", ["system", "on", "off"] as const);
   bool("quickCrop");
   bool("stamping");
   bool("notify");

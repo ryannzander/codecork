@@ -7,6 +7,9 @@ const SIZES = [
   { width: 2560, height: 1440 },
 ];
 
+// With animations on: the budget and the "nothing shifts" rule are about what a person sees, entrances included.
+test.use({ contextOptions: { reducedMotion: "no-preference" } });
+
 /** The budget for the first frame, in milliseconds. */
 const READY_BUDGET = 50;
 

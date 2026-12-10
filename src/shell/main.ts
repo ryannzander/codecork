@@ -3,6 +3,8 @@
  * the first frame is the real interface; the socket then keeps it current.
  */
 import "./style/main.css";
+// After main.css, so the motion rules have the last word.
+import "./style/motion.css";
 import { registerChangesView } from "./changes";
 import { registerCloud } from "./cloud";
 import { hint, install, register, run } from "./commands";
@@ -11,6 +13,7 @@ import { icons } from "./icons";
 import { registerFilesView } from "./files";
 import { createHome, endScratch, focusHome, homeShowing, pickProject, startScratch } from "./home";
 import { closePopover, toast } from "./menu";
+import { crossfade, setReduceMotion } from "./motion";
 import { openPalette } from "./palette";
 import { lazyPane, registerPane } from "./panes";
 import { chatPane } from "./panes/chat";
@@ -34,6 +37,7 @@ function applyTheme(): void {
 }
 dark.addEventListener("change", applyTheme);
 applyTheme();
+setReduceMotion(state.settings.reduceMotion);
 
 // ---- panes ----------------------------------------------------------------------
 
@@ -156,7 +160,10 @@ on<{ url: string }>("app", "open", ({ url }) => {
 
 connection.on((up) => document.documentElement.classList.toggle("offline", !up));
 changed.on((prev) => {
-  if (prev.settings.theme !== state.settings.theme || prev.settings.fontSize !== state.settings.fontSize) applyTheme();
+  if (prev.settings.reduceMotion !== state.settings.reduceMotion) setReduceMotion(state.settings.reduceMotion);
+  // A new theme repaints everything: cross-fade it instead of flashing.
+  if (prev.settings.theme !== state.settings.theme) crossfade(applyTheme);
+  else if (prev.settings.fontSize !== state.settings.fontSize) applyTheme();
   document.title = state.project ? `${state.project.name} · CodeCork` : "CodeCork";
 });
 document.title = state.project ? `${state.project.name} · CodeCork` : "CodeCork";

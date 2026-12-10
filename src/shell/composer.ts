@@ -611,6 +611,8 @@ export function createComposer(opts: ComposerOptions): Composer {
     ring.className = `ring${pct > 0.85 ? " hot" : pct > 0.6 ? " warm" : ""}`;
     ring.title = `Context: ${compact(u.context)} of ${compact(u.window)} tokens (${Math.round(pct * 100)}%)`;
     ring.setAttribute("aria-label", ring.title);
+    // The ring glides to its new fill (style/motion.css) instead of jumping.
+    ring.style.setProperty("--fill", pct.toFixed(4));
     ring.innerHTML = `<svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="${r}" fill="none" stroke="currentColor" stroke-opacity=".18" stroke-width="2"/><circle cx="9" cy="9" r="${r}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-dasharray="${(Math.max(0.02, pct) * c).toFixed(2)} ${c.toFixed(2)}" transform="rotate(-90 9 9)"/></svg>`;
   }
 

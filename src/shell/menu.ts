@@ -1,6 +1,7 @@
 /** Popovers and menus: anchored to what opened them, closed by Escape, a click elsewhere, or losing the window. */
 import { h } from "./dom";
 import { icons } from "./icons";
+import { boxOf, glide, leave, reduced } from "./motion";
 
 export interface MenuItem {
   label?: string;
@@ -54,7 +55,9 @@ export function popover(anchor: HTMLElement | { x: number; y: number }, content:
     const top = opts.above ? (fitsAbove || !fitsBelow ? Math.max(8, aboveTop) : below) : fitsBelow || !fitsAbove ? below : aboveTop;
     el.style.left = `${Math.round(Math.max(8, Math.min(left, window.innerWidth - m.width - 8)))}px`;
     el.style.top = `${Math.round(Math.max(8, Math.min(top, window.innerHeight - m.height - 8)))}px`;
+    // It grows out of what opened it: from the anchor's corner, travelling away from it.
     el.style.transformOrigin = `${opts.align === "right" ? "right" : "left"} ${top < a.top ? "bottom" : "top"}`;
+    el.style.setProperty("--from-y", top < a.top ? "6px" : "-6px");
   };
   place();
   // Content that grows after opening (a list that unfolds) is placed again, so it never runs off the window's edge.
@@ -79,8 +82,8 @@ export function popover(anchor: HTMLElement | { x: number; y: number }, content:
     closed = true;
     // The keyboard was in here (an item was chosen): it goes back to where it came from, not to nowhere.
     const inside = el.contains(document.activeElement);
-    el.remove();
     grown.disconnect();
+    leave(el);
     if (inside && restore?.isConnected) restore.focus?.();
     window.removeEventListener("pointerdown", outside, true);
     window.removeEventListener("keydown", key, true);
@@ -178,17 +181,18 @@ export function toast(text: string, opts: { action?: string; run?: () => void; b
     document.body.append(host);
   }
   const el = h("div", { class: `toast${opts.bad ? " bad" : ""}` }, h("span", {}, text));
-  const remove = (): void => {
-    el.classList.add("out");
-    setTimeout(() => el.remove(), 180);
-  };
+  const remove = (): void => leave(el);
   if (opts.action && opts.run) {
     el.append(
       h("button", { type: "button", onclick: () => { remove(); opts.run!(); } }, opts.action),
     );
   }
+  // The ones already showing make room by sliding up, not by jumping.
+  const others = reduced() ? [] : ([...host.children] as HTMLElement[]).filter((t) => t.dataset.leaving === undefined);
+  const before = others.map(boxOf);
   host.append(el);
   while (host.childElementCount > 3) host.firstElementChild?.remove();
+  others.forEach((t, i) => t.isConnected && glide(t, before[i]!, boxOf(t), { scale: false }));
   setTimeout(remove, opts.ms ?? (opts.action ? 7000 : 3200));
 }
 
@@ -208,7 +212,7 @@ export function ask(opts: PromptOptions): Promise<string | null> {
     const error = h("div", { class: "error", role: "alert" });
     const restore = document.activeElement as HTMLElement | null;
     const done = (value: string | null): void => {
-      backdrop.remove();
+      leave(backdrop);
       if (restore?.isConnected) restore.focus?.();
       resolve(value);
     };
@@ -249,7 +253,7 @@ export function confirm(title: string, detail: string, ok = "Delete", tone: "dan
   return new Promise((resolve) => {
     const restore = document.activeElement as HTMLElement | null;
     const done = (value: boolean): void => {
-      backdrop.remove();
+      leave(backdrop);
       if (restore?.isConnected) restore.focus?.();
       resolve(value);
     };

@@ -3,6 +3,7 @@ import { hint } from "./commands";
 import { ago, h, iconBtn } from "./dom";
 import { icons } from "./icons";
 import { ask, confirm, menu, toast } from "./menu";
+import { morph, smoothList } from "./motion";
 import { split } from "./panes";
 import { app, on } from "./rpc";
 import { openSettings } from "./settings";
@@ -64,7 +65,9 @@ export function railOpen(): boolean {
 
 export function setRail(open: boolean): void {
   save("rail.open", open);
-  document.documentElement.classList.toggle("no-rail", !open);
+  // The sidebar slides and the panes follow it; their real sizes change once, at the start.
+  const root = document.documentElement;
+  if (root.classList.contains("no-rail") === open) morph([el, ...document.querySelectorAll<HTMLElement>(".main")], () => root.classList.toggle("no-rail", !open));
   // Panes measure themselves; let the width settle first.
   setTimeout(() => dock.resized(), 200);
 }
@@ -153,6 +156,7 @@ function renderChats(): void {
             {
               type: "button",
               class: `row${focused === `chat:${c.id}` ? " active" : open.has(c.id) ? " open" : ""}`,
+              "data-id": c.id,
               title: c.title,
               onclick: (e: MouseEvent) => openChat(c.id, { side: e.altKey, tab: e.metaKey || e.ctrlKey }),
               onauxclick: (e: MouseEvent) => e.button === 1 && openChat(c.id, { tab: true }),
@@ -225,6 +229,7 @@ function renderProjects(): void {
             {
               type: "button",
               class: `row${p.current ? " active" : ""}`,
+              "data-id": p.path,
               title: p.path,
               onclick: () => void openProject(p.path),
               oncontextmenu: (e: MouseEvent) => {
@@ -284,6 +289,10 @@ export function createRail(): HTMLElement {
     body,
     h("div", { class: "rail-foot" }, led, footText, iconBtn(icons.gear, `Settings  ${hint("app.settings")}`, () => openSettings())),
   );
+  // The lists are redrawn whole; these carry each row from one drawing to the next.
+  smoothList(chatList, { key: (row) => row.dataset.id, active: ".row.active", exits: true });
+  smoothList(projectList, { key: (row) => row.dataset.id, active: ".row.active", exits: true });
+  smoothList(switcher, { axis: "x", key: (b) => b.title, active: ".on" });
   changed.on(render);
   dock.changed.on(renderChats);
   // "5m" becomes "6m" without anything else happening.

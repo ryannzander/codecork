@@ -1,0 +1,251 @@
+/* ---- motion ---------------------------------------------------------------
+ * How everything moves, in one place. The vocabulary is small on purpose:
+ *
+ *   --dur-instant   colour answering the pointer
+ *   --dur-snap      small things: menus, chips, rows
+ *   --dur-std       things that travel: panes, tabs, dialogs
+ *   --dur-move      crossing the window: a pane opening, the sidebar
+ *   --dur-emph      the few large moves
+ *   --dur-exit      leaving is always quicker than arriving
+ *
+ *   --ease-out      small things arriving: fast away, long settle
+ *   --ease-move     crossing the window: gathers speed, then settles
+ *   --ease-exit     out of the way
+ *   --spring        light things that may pass their mark and come back
+ *
+ * Only transform and opacity move. Layout changes land at once and the old
+ * picture is carried to the new one with a transform (see motion.ts).
+ * Arrivals are transitions from an @starting-style, so one that is cut short
+ * turns round from where it is instead of jumping. `:root.live` is set after
+ * the first frame: what the window opens with is simply there.
+ * The same numbers are in motion.ts; a unit test keeps the two in step.
+ * This file is loaded after main.css, so it has the last word.
+ */
+:root {
+  --dur-instant: 80ms;
+  --dur-snap: 140ms;
+  --dur-std: 220ms;
+  --dur-move: 260ms;
+  --dur-emph: 320ms;
+  --dur-exit: 110ms;
+  --dur-spring: 360ms;
+  --ease-out: cubic-bezier(.25, 1, .5, 1);
+  --ease-move: cubic-bezier(.2, 0, 0, 1);
+  --ease-exit: cubic-bezier(.4, 0, 1, 1);
+  --spring: linear(0, .061, .201, .372, .542, .693, .815, .908, .972, 1.013, 1.036, 1.045, 1.045, 1.041, 1.033, 1.025, 1.018, 1.011, 1.006, 1.003, 1, .999, .998, .998, 1);
+}
+/* The context ring's fill, as a number CSS can glide. */
+@property --fill { syntax: "<number>"; inherits: true; initial-value: 0; }
+
+/* ---- answering the pointer -------------------------------------------------
+ * Hover lands at once and lets go softly; a press dips and springs back. */
+.btn, .icon-btn, .chip, .starter, .recent, .send, .ring, .seg button, .tab-x, .row, .row .act, .foot button, .rail-switch button, .older-toggle, .update, .project, .command-pill,
+.toast button, .menu .item, .tab, .frow, .queued button, .files-clear, .tool.link, details.tool summary, .md .copy-code, .thumb button, .palette-list .item, .ch-commit, .ch-commit-more, .user .circle {
+  --t: var(--dur-snap);
+  transition: background-color var(--t) ease-out, color var(--t) ease-out, border-color var(--t) ease-out, opacity var(--dur-snap) ease-out, box-shadow var(--dur-snap) ease-out, scale var(--dur-snap) var(--ease-out);
+}
+:is(.btn, .icon-btn, .chip, .starter, .recent, .send, .ring, .seg button, .tab-x, .row, .row .act, .foot button, .rail-switch button, .older-toggle, .update, .project, .command-pill,
+.toast button, .menu .item, .tab, .frow, .queued button, .files-clear, .tool.link, details.tool summary, .md .copy-code, .thumb button, .palette-list .item, .user .circle):is(:hover, :focus, .on, .active, .cursor) { --t: 0s; }
+:is(.btn, .chip, .starter, .recent, .update, .project, .seg button, .rail-switch button, .toast button, .ch-commit, .foot button):active:not([disabled]) { scale: .97; transition-duration: 0s, 0s, 0s, 0s, 0s, 60ms; }
+:is(.icon-btn, .send, .ring, .tab-x, .row .act, .files-clear, .queued button, .md .copy-code):active:not([disabled]) { scale: .9; transition-duration: 0s, 0s, 0s, 0s, 0s, 60ms; }
+.send:active { transform: none; }
+.switch { transition: background-color var(--dur-std) ease-out; }
+.switch::after { transition: transform var(--dur-spring) var(--spring), background-color var(--dur-std) ease-out, width var(--dur-snap) var(--ease-out); }
+.switch:active::after { width: 18px; }
+.switch:checked:active::after { transform: translateX(10px); }
+.older-toggle i, details.tool .fold, .frow .tw, .ch-toggle i { transition: transform var(--dur-std) var(--ease-out); }
+
+/* ---- popovers and menus ----------------------------------------------------
+ * Grow out of what opened them (menu.ts sets the origin and which way they open). */
+.popover { animation: none; transition: opacity var(--dur-snap) ease-out, transform var(--dur-std) var(--ease-out); }
+@starting-style { .popover { opacity: 0; transform: translateY(var(--from-y, 4px)) scale(.94); } }
+.popover[data-leaving] { opacity: 0; transform: scale(.97); transition: opacity var(--dur-exit) var(--ease-exit), transform var(--dur-exit) var(--ease-exit); }
+
+/* ---- dialogs and the palette ------------------------------------------------ */
+.backdrop { animation: none; transition: opacity var(--dur-snap) ease-out; }
+@starting-style { .backdrop { opacity: 0; } }
+/* The panel is inside the backdrop and fades with it; a fade of its own on top would make it slow to show. */
+.backdrop > .dialog, .backdrop > .palette { animation: none; transition: opacity var(--dur-exit) ease-out, transform var(--dur-emph) var(--ease-out); }
+@starting-style { .backdrop > .dialog, .backdrop > .palette { transform: translateY(14px) scale(.96); } }
+/* A copy standing in for a dialog that was taken away (motion.ts): it starts as the dialog was. */
+@starting-style { :root .backdrop.ghost, .backdrop.ghost > .dialog, .backdrop.ghost > .palette { opacity: 1; transform: none; } }
+.backdrop[data-leaving] { opacity: 0; transition: opacity var(--dur-exit) var(--ease-exit); }
+.backdrop[data-leaving] > * { opacity: 0; transform: translateY(6px) scale(.98); transition: opacity var(--dur-exit) var(--ease-exit), transform var(--dur-exit) var(--ease-exit); }
+
+/* ---- toasts ------------------------------------------------------------------- */
+.toast { animation: none; transition: opacity var(--dur-std) ease-out, transform var(--dur-spring) var(--spring); }
+@starting-style { .toast { opacity: 0; transform: translateY(18px) scale(.94); } }
+.toast[data-leaving] { opacity: 0; transform: translateY(10px) scale(.96); transition: opacity var(--dur-exit) var(--ease-exit), transform var(--dur-exit) var(--ease-exit); }
+.offline-bar { display: block; opacity: 0; visibility: hidden; transform: translate(-50%, -10px); transition: opacity var(--dur-std) ease-out, transform var(--dur-std) var(--ease-out), visibility 0s linear var(--dur-std); }
+.offline .offline-bar { opacity: 1; visibility: visible; transform: translate(-50%, 0); transition-delay: 0s; }
+.titlebar .status { transform: translateY(4px); transition: opacity var(--dur-snap) ease-out, transform var(--dur-std) var(--ease-out); }
+.titlebar.has-status .status { transform: none; }
+.command-pill { transition: opacity var(--dur-snap) ease-out, border-color var(--t) ease-out, color var(--t) ease-out; }
+
+/* ---- things shown and hidden with the `hidden` attribute ----------------------
+ * They fade (and settle) in, and stay drawn just long enough to fade out. */
+:root.live :is(.jump, .tip, .warnbar, .errorbar, .notice, .veil, .home, .update, .queue) {
+  transition: opacity var(--dur-snap) ease-out, transform var(--dur-std) var(--ease-out), scale var(--dur-std) var(--ease-out), display var(--dur-snap) allow-discrete;
+}
+:is(.jump, .tip, .warnbar, .errorbar, .notice, .veil, .home, .update, .queue)[hidden] { opacity: 0; }
+@starting-style { :root.live :is(.jump, .tip, .warnbar, .errorbar, .notice, .veil, .home, .update, .queue):not([hidden]) { opacity: 0; } }
+.jump[hidden] { scale: .6; }
+@starting-style { :root.live .jump:not([hidden]) { scale: .6; } }
+.jump:active { scale: .92; }
+.tip[hidden], .errorbar[hidden] { translate: 0 8px; }
+.warnbar[hidden], .notice[hidden], .queue[hidden] { translate: 0 -6px; }
+:root.live :is(.tip, .errorbar, .warnbar, .notice, .queue) { transition-property: opacity, translate, display; }
+@starting-style { :root.live :is(.tip, .errorbar):not([hidden]) { translate: 0 8px; } }
+@starting-style { :root.live :is(.warnbar, .notice, .queue):not([hidden]) { translate: 0 -6px; } }
+:root.live .veil { transition-duration: var(--dur-std); }
+
+/* ---- the dock -------------------------------------------------------------------
+ * Panes are placed at once; dock.ts carries each from its old box to its new one. */
+.dock.animate .group, .dock.animate .pane, .dock.animate .sash { transition: none; }
+.group { transition: none; }
+.pane[data-leaving], .pane.fading { display: block; pointer-events: none; }
+.pane[data-leaving] > *, .pane.fading > * { pointer-events: none; }
+.group[data-leaving], .group[data-leaving] .tabs { pointer-events: none; }
+/* A pane on its way out passes over the neighbour that has already taken its place. */
+.group[data-leaving] { background: var(--bg); }
+/* A tab brought to the front fades up instead of cutting in. */
+:root.live .pane.active > * { transition: opacity var(--dur-snap) ease-out; }
+@starting-style { :root.live .pane.active > * { opacity: 0; } }
+/* What is on its way out, or being covered, is already there: it does not fade up first. */
+:root.live .pane[data-leaving] > *, :root.live .pane.fading > * { transition: none; }
+.group.gone.fading .tabs { visibility: visible; }
+/* A dragged splitter is exactly under the pointer: nothing eases. */
+.dock.resizing .pane.active > *, .dock.resizing * { transition: none !important; }
+.sash::after { transition: opacity var(--dur-snap) ease-out; }
+.drop-hint { transition: left var(--dur-snap) var(--ease-out), top var(--dur-snap) var(--ease-out), width var(--dur-snap) var(--ease-out), height var(--dur-snap) var(--ease-out), opacity var(--dur-snap) ease-out; }
+@starting-style { .drop-hint:not([hidden]) { opacity: 0; } }
+
+/* ---- tabs ----------------------------------------------------------------------- */
+.tabs { position: relative; }
+.tab-ink, .ink { border-radius: 7px; background: var(--surface-2); pointer-events: none; }
+.tab-ink { background: var(--surface); }
+.group.focused .tab-ink { background: var(--surface-2); }
+.tab.inked, .row.inked, .rail-switch button.inked { background-color: transparent !important; transition: none; }
+.tab[data-new] { animation: tab-in var(--dur-std) var(--ease-out); transform-origin: 0 50%; }
+@keyframes tab-in { from { opacity: 0; transform: translateX(-10px) scaleX(.86); } }
+.tab.ghost { pointer-events: none; z-index: 0; }
+.tab.ghost[data-leaving] { opacity: 0; scale: .9; transition: opacity var(--dur-exit) var(--ease-exit), scale var(--dur-exit) var(--ease-exit); }
+/* The copy that leaves is new to the page, so it is told where it starts from. */
+@starting-style { .tab.ghost[data-leaving] { opacity: 1; scale: 1; } }
+.tab-x { transition: opacity var(--dur-snap) ease-out, background-color var(--t) ease-out, color var(--t) ease-out, scale var(--dur-snap) var(--ease-out); }
+.tab-actions { transition: opacity var(--dur-snap) ease-out; }
+/* While a tab is held: its place closes up, the others part where it would land, and it sits a little proud of the page. */
+.tab { transition: background-color var(--t) ease-out, color var(--t) ease-out, transform var(--dur-std) var(--ease-out); }
+.tab.held { opacity: 0; }
+.tab-ghost { scale: 1.04; rotate: 1.2deg; transition: scale var(--dur-std) var(--spring), rotate var(--dur-std) var(--ease-out), opacity var(--dur-snap) ease-out; }
+@starting-style { .tab-ghost { scale: .92; rotate: 0deg; opacity: 0; } }
+.tab-badge { transition: background-color var(--dur-std) ease-out; }
+
+/* ---- the sidebar ------------------------------------------------------------------ */
+.rail { transition: none; }
+.list, .rail-switch { position: relative; isolation: isolate; }
+.ink { z-index: -1; }
+.rail-switch .ink { background: var(--surface-3); border-radius: 6px; }
+.row[data-new] { animation: row-in var(--dur-std) var(--ease-out); }
+@keyframes row-in { from { opacity: 0; transform: translateX(-8px); } }
+.row.ghost[data-leaving] { opacity: 0; translate: -8px 0; transition: opacity var(--dur-exit) var(--ease-exit), translate var(--dur-exit) var(--ease-exit); }
+@starting-style { .row.ghost[data-leaving] { opacity: 1; translate: 0 0; } }
+:root.live .rail-body > * { transition: opacity var(--dur-std) ease-out, translate var(--dur-std) var(--ease-out); }
+@starting-style { :root.live .rail-body > * { opacity: 0; translate: 0 6px; } }
+.row .dot.wait { position: relative; box-shadow: none; }
+.row .dot.wait::after { content: ""; position: absolute; inset: -4px; border-radius: 50%; background: var(--amber); animation: beacon 2.4s ease-out infinite; }
+@keyframes beacon { 0% { transform: scale(.4); opacity: .55; } 70%, 100% { transform: scale(1.2); opacity: 0; } }
+.frow[data-new] { animation: fade-in var(--dur-std) ease-out; }
+.led { transition: background-color var(--dur-emph) ease-out; }
+
+/* ---- chat ---------------------------------------------------------------------------- */
+/* A sent message lifts out of the box it was typed in. */
+.user.fresh { animation: lift var(--dur-emph) var(--ease-out); transform-origin: 100% 100%; }
+@keyframes lift { from { opacity: 0; transform: translateY(26px) scale(.94); } 55% { opacity: 1; } }
+.agent.fresh > *, .agent [data-new], .plan-cta { animation: settle var(--dur-std) var(--ease-out) backwards; }
+@keyframes settle { from { opacity: 0; transform: translateY(5px); } }
+:root.live .empty-thread > * { transition: opacity var(--dur-std) ease-out, translate var(--dur-emph) var(--ease-out); }
+:root.live .empty-thread > :nth-child(2) { transition-delay: 40ms; }
+:root.live .empty-thread > :nth-child(3) { transition-delay: 80ms; }
+@starting-style { :root.live .empty-thread > * { opacity: 0; translate: 0 6px; } }
+/* A question from the agent: it settles in, then its edge breathes out twice so it is not missed. */
+.ask.pending[data-new], .agent.fresh > .ask.pending { position: relative; animation: ask-in var(--dur-spring) var(--spring) backwards; }
+:is(.ask.pending[data-new], .agent.fresh > .ask.pending)::after { content: ""; position: absolute; inset: -1px; border-radius: inherit; border: 1.5px solid color-mix(in srgb, var(--amber) 70%, transparent); opacity: 0; pointer-events: none;
+  animation: ask-call 1.3s ease-out var(--dur-std) 2; }
+@keyframes ask-in { from { opacity: 0; transform: translateY(8px) scale(.98); } }
+@keyframes ask-call { 0% { opacity: .9; transform: none; } 100% { opacity: 0; transform: scale(1.02, 1.16); } }
+.ask { transition: border-color var(--dur-emph) ease-out, background-color var(--dur-emph) ease-out; }
+/* Folded output opens and closes by height. */
+/* Only here may a height ease to and from `auto`. Switched on for the whole page it would make every box that
+   sizes itself (an editor above all) arrive at its height a frame late. */
+details.tool { interpolate-size: allow-keywords; }
+details.tool::details-content { height: 0; opacity: 0; overflow: clip; transition: height var(--dur-std) var(--ease-out), opacity var(--dur-std) ease-out, content-visibility var(--dur-std) allow-discrete; }
+details.tool[open]::details-content { height: auto; opacity: 1; }
+/* Working: one dot that breathes and a slow light across the word. Alive, not busy. */
+.thinking i { position: relative; animation: breathe 2s ease-in-out infinite; }
+.thinking i::after { content: ""; position: absolute; inset: -4px; border-radius: 50%; background: var(--agent); animation: halo 2s ease-in-out infinite; }
+@keyframes breathe { 0%, 100% { transform: scale(.75); opacity: .6; } 50% { transform: scale(1); opacity: 1; } }
+@keyframes halo { 0%, 100% { transform: scale(.5); opacity: 0; } 50% { transform: scale(1); opacity: .24; } }
+.shimmer { animation: shimmer 2.4s linear infinite; }
+.thread-loading { height: 96px; background: linear-gradient(var(--surface-2), var(--surface-2)) 0 12px / 46% 12px no-repeat, linear-gradient(var(--surface-2), var(--surface-2)) 0 36px / 78% 12px no-repeat,
+  linear-gradient(var(--surface-2), var(--surface-2)) 0 60px / 62% 12px no-repeat; border-radius: 6px; animation: glow 1.6s ease-in-out infinite; }
+/* Something that loads in a blink never shows a spinner at all. */
+.pane-loading .spin { animation: spin .8s linear infinite, fade-in var(--dur-emph) ease-out 150ms backwards; }
+@keyframes glow { 0%, 100% { opacity: .45; } 50% { opacity: 1; } }
+@keyframes fade-in { from { opacity: 0; } }
+
+/* ---- the message box ------------------------------------------------------------------- */
+.composer { transition: border-color var(--dur-snap) ease-out, box-shadow var(--dur-std) ease-out; }
+.send { transition: background-color var(--dur-snap) ease-out, color var(--dur-snap) ease-out, opacity var(--dur-snap) ease-out, scale var(--dur-snap) var(--ease-out); }
+@keyframes pop-in { from { opacity: 0; transform: scale(.6); } }
+.ring { --fill: 0; transition: --fill var(--dur-emph) var(--ease-out), background-color var(--t) ease-out, color var(--dur-std) ease-out, scale var(--dur-snap) var(--ease-out); }
+.ring circle:last-child { stroke-dasharray: calc(max(.02, var(--fill)) * 40.84px) 40.84px; }
+.mic { transition: background-color var(--dur-snap) ease-out, color var(--dur-snap) ease-out, box-shadow .09s linear, scale var(--dur-snap) var(--ease-out); }
+.mic.on { animation: mic-on var(--dur-spring) var(--spring); }
+@keyframes mic-on { from { transform: scale(.78); } }
+.usage-meter i { animation: fill var(--dur-emph) var(--ease-out); transform-origin: 0 50%; }
+@keyframes fill { from { transform: scaleX(0); } }
+
+/* ---- home ---------------------------------------------------------------------------------
+ * The pieces settle in one after another, all within 400 ms. The message box is drawn in the first
+ * frame and takes typing at once; only what is around it arrives. */
+.home:not([hidden]) :is(h1, .composer, .starter, .hint, .home-open, .recents) { animation: settle var(--dur-std) var(--ease-out) backwards; }
+.home:not([hidden]) h1 { animation-name: home-title; animation-duration: var(--dur-emph); }
+.home:not([hidden]) .composer { animation-name: home-box; animation-duration: var(--dur-emph); }
+.home:not([hidden]) .starter { animation-delay: calc(60ms + var(--i, 0) * 25ms); }
+.starter:nth-child(2) { --i: 1; } .starter:nth-child(3) { --i: 2; } .starter:nth-child(4) { --i: 3; }
+.home:not([hidden]) .hint { animation-delay: 120ms; }
+.home:not([hidden]) .home-open { animation-delay: 150ms; }
+.home:not([hidden]) .recents { animation-delay: 180ms; }
+@keyframes home-title { from { opacity: 0; transform: translateY(10px); } }
+@keyframes home-box { from { opacity: .5; transform: translateY(8px) scale(.985); } }
+/* Home shows over the project and the project shows again as one cross-fade, not a cut. */
+.at-home .dock { transition: visibility 0s linear var(--dur-snap); }
+
+/* ---- preview and settings -------------------------------------------------------------------- */
+.stage { transition: background-color var(--dur-std) ease-out; }
+.stage.device iframe { animation: settle var(--dur-emph) var(--ease-out); }
+.set-section { animation: settle var(--dur-std) var(--ease-out) backwards; }
+.set-section:nth-child(2) { animation-delay: 30ms; } .set-section:nth-child(3) { animation-delay: 60ms; } .set-section:nth-child(n + 4) { animation-delay: 90ms; }
+
+/* ---- the theme, cross-faded ------------------------------------------------------------------- */
+::view-transition-old(root), ::view-transition-new(root) { animation-duration: var(--dur-std); animation-timing-function: ease-out; }
+::view-transition { pointer-events: none; }
+:root[data-switching] *, :root[data-switching] *::before, :root[data-switching] *::after { transition: none !important; }
+
+/* ---- reduced motion ---------------------------------------------------------------------------
+ * Set from the system or from Settings (motion.ts). Nothing travels: what would have moved is simply
+ * there, overlays keep a short fade, and a spinner pulses instead of turning. */
+:root[data-motion="reduce"] *, :root[data-motion="reduce"] *::before, :root[data-motion="reduce"] *::after {
+  animation-duration: .01ms !important; animation-delay: 0s !important; animation-iteration-count: 1 !important; scroll-behavior: auto !important;
+  /* No transitions at all, rather than very short ones: with a transition of any length on every element, every
+     box that sizes itself reaches its size a frame late, and an editor that puts itself back where it was
+     scrolled to (it measures as it goes) ends up somewhere else. */
+  transition: none !important;
+}
+:root[data-motion="reduce"] :is(.popover, .backdrop, .toast) { transition: opacity 90ms linear !important; }
+:root[data-motion="reduce"] :is(.btn, .icon-btn, .chip, .send, .starter, .recent, .ring, .tab-x):active { scale: none !important; }
+:root[data-motion="reduce"] .tab-ghost { scale: none; rotate: none; }
+:root[data-motion="reduce"] :is(.spin, .todo-item.active .box) { animation: glow 1.6s ease-in-out infinite !important; }
+:root[data-motion="reduce"] :is(.spin-ic, .mic.loading)::after { animation: glow 1.6s ease-in-out infinite !important; }
+:root[data-motion="reduce"]::view-transition-group(*), :root[data-motion="reduce"]::view-transition-old(*), :root[data-motion="reduce"]::view-transition-new(*) { animation: none !important; }

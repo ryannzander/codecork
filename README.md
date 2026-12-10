@@ -109,6 +109,19 @@ The window talks to the host over one websocket on `127.0.0.1`. The server only 
 npm run build && npm run web -- --open /path/to/project
 ```
 
+## Motion
+
+Things in the window move to where they are going instead of jumping there: a pane slides in from the edge it opens on and its neighbours make room, a closed one slides away, tabs and chats glide into their new order, menus grow out of what opened them and dialogs rise into place. Leaving is always quicker than arriving, nothing takes longer than about a third of a second, and typing is never held up by any of it.
+
+Settings has **Reduce motion**: match the system, on, or off. With it on (or the system asking for it), things appear in place.
+
+For anyone changing the interface:
+
+- `src/shell/style/motion.css` holds the vocabulary (`--dur-snap`, `--dur-std`, `--dur-move`, `--dur-emph`, `--dur-exit`, `--ease-out`, `--ease-move`, `--ease-exit`, `--spring`) and every entrance and exit that is plain CSS. An entrance is a transition with an `@starting-style`, so it can be turned round half way; an exit is whatever `[data-leaving]` changes.
+- `src/shell/motion.ts` has the few helpers that need code: `leave(el)` plays an element's exit and then removes it, `glide` and `morph` carry something from its old box to its new one with a transform, `smoothList` does the same for a list that is redrawn (rows enter, leave, change order, and the selection highlight slides).
+- Layout is changed once and then only transforms and opacity run. Words are never stretched; only the previewed page is, for a moment, when its pane changes size.
+- `window.__motion.busy()` is true while anything is on its way. The interface tests wait on it (`app.rest()`); by default they run with motion reduced, `test/ui/motion.spec.ts` and `boot.spec.ts` run with it on, and `UI_MOTION=1 npm run test:ui` runs everything with it on.
+
 ## What it guards against
 
 - **A folder you have never opened is asked about first.** Opening a project installs its packages, runs its dev script and lets the agent read its instruction files, so a new folder (picked, dropped on the app, or named when launching it) waits for a yes. Folders CodeCork made, and ones already on your list, open straight away.

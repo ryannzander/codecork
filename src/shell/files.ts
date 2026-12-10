@@ -9,6 +9,7 @@ import { baseName, debounce, dirName, frame, fuzzy, h, iconBtn } from "./dom";
 import { icons } from "./icons";
 import * as tree from "./layout/tree";
 import { confirm, menu, toast, type MenuItem } from "./menu";
+import { smoothList } from "./motion";
 import { split } from "./panes";
 import { registerRailView, showRailView } from "./rail";
 import { app, connection, on, service } from "./rpc";
@@ -77,6 +78,17 @@ const editError = h("div", { class: "fedit-error", role: "alert", hidden: true }
 const inner = h("div", { class: "ftree-inner" }, slab, editBox, editError);
 const list = h("div", { class: "ftree", role: "tree", tabindex: "0", "aria-label": "Project files" }, inner);
 const blank = h("div", { class: "files-blank", hidden: true });
+// Rows glide when a folder opens or closes (the tree got longer or shorter), not while scrolling or filtering.
+let treeHeight = "";
+smoothList(slab, {
+  key: (row) => row.title || null,
+  place: (row) => Number(row.dataset.i) * ROW,
+  when: () => {
+    const was = treeHeight;
+    treeHeight = inner.style.height;
+    return !filter && was !== "" && was !== treeHeight;
+  },
+});
 const root = h(
   "div",
   { class: "files" },
