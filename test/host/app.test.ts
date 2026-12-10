@@ -897,7 +897,8 @@ describe("settings, the CLI and the preview", () => {
     host.messages.length = 0;
     for (const patch of [null, 5, "x", [], {}, { theme: "neon" }, { fontSize: "big" }, { nonsense: 1 }, { theme: "light" }]) await host.raw("app", "settings", [patch]);
     await sleep(10);
-    expect(host.messages).toEqual([]);
+    // Nothing about settings reaches the window. (Other news may: a CLI started by the change above reports in.)
+    expect(host.messages.filter((m) => m.type === "state")).toEqual([]);
     expect(host.state().settings).toMatchObject({ theme: "light", fontSize: 15 });
     await host.call("settings", { theme: "dark", fontSize: 13, modifier: "alt" });
   });
