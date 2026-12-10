@@ -67,8 +67,23 @@ const note = (entry) => {
     /* the test's folder is gone */
   }
 };
+/**
+ * Writes all of it before returning. `process.stdout.write` followed by `process.exit` drops whatever a pipe
+ * has not taken yet, which on macOS is anything past the first 64 kb or so.
+ */
+const put = (fd, text) => {
+  const data = Buffer.from(text);
+  for (let at = 0; at < data.length; ) {
+    try {
+      at += fs.writeSync(fd, data, at);
+    } catch (err) {
+      // The reader is behind: try again. Anything else (it went away) ends the writing.
+      if (err.code !== "EAGAIN") return;
+    }
+  }
+};
 const die = (text, code = 1) => {
-  process.stderr.write(text.endsWith("\n") ? text : `${text}\n`);
+  put(2, text.endsWith("\n") ? text : `${text}\n`);
   process.exit(code);
 };
 
@@ -123,8 +138,8 @@ function respond(status, payload, extra = {}) {
   const text = payload === undefined ? "" : typeof payload === "string" ? payload : JSON.stringify(payload);
   const reason = { 200: "OK", 201: "Created", 204: "No Content", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed", 409: "Conflict", 422: "Unprocessable Entity", 429: "Too Many Requests", 500: "Internal Server Error" }[status] ?? "";
   const head = { "Content-Type": typeof payload === "string" ? "text/plain; charset=utf-8" : "application/json; charset=utf-8", "X-Github-Api-Version-Selected": "2022-11-28", "X-Ratelimit-Limit": "5000", "X-Ratelimit-Remaining": "4990", "X-Ratelimit-Reset": String(Math.floor(Date.now() / 1000) + 3000), ...extra };
-  if (include) process.stdout.write(`HTTP/2.0 ${status} ${reason}\r\n${Object.entries(head).map(([k, v]) => `${k}: ${v}`).join("\r\n")}\r\n\r\n`);
-  process.stdout.write(text);
+  if (include) put(1, `HTTP/2.0 ${status} ${reason}\r\n${Object.entries(head).map(([k, v]) => `${k}: ${v}`).join("\r\n")}\r\n\r\n`);
+  put(1, text);
   if (status >= 400) {
     let message = "";
     try {
@@ -132,7 +147,7 @@ function respond(status, payload, extra = {}) {
     } catch {
       /* not JSON */
     }
-    process.stderr.write(`gh: ${message} (HTTP ${status})\n`);
+    put(2, `gh: ${message} (HTTP ${status})\n`);
     process.exit(1);
   }
   process.exit(0);
