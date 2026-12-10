@@ -84,7 +84,7 @@ function arbitraries(): { app: Record<string, fc.Arbitrary<unknown[]>>; files: R
     fc.record({ claudePath: fc.constantFrom(FAKE, missing) }),
   );
   const address = fc.oneof(fc.constantFrom("", "http://127.0.0.1:9", "http://localhost:1", "not an address", "http://a b", "ftp://127.0.0.1"), notText);
-  const filePath = fc.oneof(fc.constantFrom("", ".", "src", "src/a.ts", "notes.md", "app/page.tsx", "package.json", "new.txt", "new/deep/x.ts", "..", "../x", "/etc/passwd", "a\u0000b"), fc.string({ maxLength: 12 }), any);
+  const filePath = fc.oneof(fc.constantFrom("", ".", "src", "src/a.ts", "notes.md", "app/page.tsx", "package.json", "new.txt", "new/deep/x.ts", "..", "../x", "/etc/passwd", "a\x00b"), fc.string({ maxLength: 12 }), any);
   const tuple = (...parts: fc.Arbitrary<unknown>[]): fc.Arbitrary<unknown[]> => fc.tuple(...parts);
 
   return {

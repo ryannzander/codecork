@@ -9,13 +9,15 @@
  */
 import { Emitter, h } from "../dom";
 import { icons } from "../icons";
-import { menu, type MenuItem } from "../menu";
+import { menu, toast, type MenuItem } from "../menu";
 import { iconOf, kindOf, split as splitId, type Badge, type PaneHandle, type PaneView } from "../panes";
 import * as tree from "./tree";
 import type { Layout, Side, Where, Zone } from "./tree";
 
 const TAB_H = 38;
 const MIN_PX = 150;
+/** The least height a group is useful at: its tab strip and a few lines under it. */
+const MIN_H = 110;
 const DRAG_SLOP = 5;
 
 interface Mounted {
@@ -63,6 +65,14 @@ export class Dock {
         if (pane) this.apply(tree.activate(this.layoutValue, pane), { animate: false, focus: false });
       }, 0);
     });
+    // A smaller window (or a wider sidebar) must not leave a pane too thin to use.
+    if (typeof ResizeObserver !== "undefined") {
+      new ResizeObserver(() => {
+        const box = this.el.getBoundingClientRect();
+        if (box.width < 1 || box.height < 1) return;
+        this.apply(tree.fit(this.layoutValue, box.width, box.height, MIN_PX, MIN_H), { animate: false, focus: false });
+      }).observe(this.el);
+    }
   }
 
   get layout(): Layout {
@@ -118,8 +128,45 @@ export class Dock {
 
   // ---- applying a layout --------------------------------------------------------
 
-  private apply(next: Layout, opts: { animate: boolean; focus: boolean }): void {
+  /**
+   * Keeps every group large enough to use. Tight groups take room from their neighbours. A new group
+   * the window has no room for is not made: a new tab joins the group it would have split, and a tab
+   * that was being moved stays where it was.
+   */
+  private roomy(prev: Layout, next: Layout): Layout {
+    if (next === prev || !next.root) return next;
+    const box = this.el.getBoundingClientRect();
+    // Not on screen (the home screen is showing): there is nothing to measure against.
+    if (box.width < 1 || box.height < 1) return next;
+    if (!tree.fits(next, box.width, box.height, MIN_PX, MIN_H)) {
+      const before = tree.groups(prev);
+      const fresh = tree.groups(next).filter((g) => !before.some((b) => b.id === g.id));
+      const grew = tree.groups(next).length > before.length;
+      if (fresh.length === 1 && fresh[0]!.tabs.length === 1 && before.length > 0 && (grew || tree.fits(prev, box.width, box.height, MIN_PX, MIN_H))) {
+        const made = fresh[0]!;
+        const pane = made.tabs[0]!;
+        if (tree.has(prev, pane)) {
+          toast("There is no room for another pane here. Close one or make the window larger.");
+          return prev;
+        }
+        const r = tree.rects(next).get(made.id)!;
+        const x = r.x + r.w / 2;
+        const y = r.y + r.h / 2;
+        const old = tree.rects(prev);
+        const host = before.find((g) => {
+          const o = old.get(g.id);
+          return !!o && x >= o.x && x <= o.x + o.w && y >= o.y && y <= o.y + o.h;
+        });
+        toast("There is no room for another pane, so this opened as a tab.");
+        return tree.open(prev, pane, { group: host?.id ?? null, background: next.focus !== made.id });
+      }
+    }
+    return tree.fit(next, box.width, box.height, MIN_PX, MIN_H);
+  }
+
+  private apply(wanted: Layout, opts: { animate: boolean; focus: boolean }): void {
     const prev = this.layoutValue;
+    const next = this.roomy(prev, wanted);
     if (next === prev) {
       if (opts.focus) this.focusActive();
       return;
@@ -194,6 +241,16 @@ export class Dock {
       let frame = this.frames.get(g.id);
       if (!frame) {
         const tabs = h("div", { class: "tabs", role: "tablist" });
+        // A mouse wheel moves along a crowded tab strip.
+        tabs.addEventListener(
+          "wheel",
+          (e) => {
+            if (tabs.scrollWidth <= tabs.clientWidth || Math.abs(e.deltaX) >= Math.abs(e.deltaY)) return;
+            tabs.scrollLeft += e.deltaY;
+            e.preventDefault();
+          },
+          { passive: false },
+        );
         const el = h("div", { class: "group enter", "data-group": g.id }, tabs);
         frame = { el, tabs };
         this.frames.set(g.id, frame);

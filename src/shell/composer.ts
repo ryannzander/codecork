@@ -362,6 +362,7 @@ export function createComposer(opts: ComposerOptions): Composer {
       const voice = await import("./voice");
       let anchor = { start: 0, end: 0 };
       let shown = "";
+      let seen = 0;
       dictation = voice.createDictation({
         // Words that are still being heard replace each other in place; the final text stays.
         onPartial: (t) => {
@@ -396,7 +397,11 @@ export function createComposer(opts: ComposerOptions): Composer {
           if (s === "error") toast(detail || "Dictation is not available", { bad: true, ms: 8000 });
         },
         // The button glows with the voice, and fills like a dial while the speech model downloads.
-        onLevel: (level) => micBtn.style.setProperty("--level", level.toFixed(2)),
+        onLevel: (level) => {
+          micBtn.style.setProperty("--level", level.toFixed(2));
+          // Never listen from a message box that is no longer on screen (its tab was closed or hidden).
+          if (++seen % 12 === 0 && micBtn.getClientRects().length === 0) dictation?.stop();
+        },
         onProgress: (fraction) => {
           micBtn.classList.toggle("fetching", fraction !== null);
           micBtn.style.setProperty("--progress", String(fraction ?? 0));

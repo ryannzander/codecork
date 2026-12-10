@@ -159,7 +159,11 @@ describe("reading what the CLI prints", () => {
 
   it("finds the new session in the lines the CLI ends with", () => {
     const made = parseCreated("Created cloud session: Fix the login bug\nView: https://claude.ai/code/session_01ABCdef234?from=cli&m=0\nResume with: claude --teleport session_01ABCdef234");
-    expect(made).toEqual({ id: "session_01ABCdef234", url: "https://claude.ai/code/session_01ABCdef234", title: "Fix the login bug", note: undefined });
+    expect(made).toEqual({ id: "session_01ABCdef234", url: "https://claude.ai/code/session_01ABCdef234", title: "Fix the login bug", note: undefined, open: undefined });
+    // A link at the very end of what has been printed may not be all of it yet.
+    expect(parseCreated("View: https://claude.ai/code/session_01ABC")?.open).toBe(true);
+    expect(parseCreated("View: https://claude.ai/code/session_01ABC\n\n")?.open).toBe(true);
+    expect(parseCreated("View: https://claude.ai/code/session_01ABCdef234?from=cli")?.open).toBeUndefined();
     expect(parseCreated("Resume with: claude --teleport cse_9xYz12345")).toMatchObject({ id: "cse_9xYz12345", url: "https://claude.ai/code/cse_9xYz12345" });
     expect(parseCreated("Branch wip is not on GitHub, so it starts from main.\nView: https://claude.ai/code/session_01ABCdef234")?.note).toBe("Branch wip is not on GitHub, so it starts from main.");
     // Only Anthropic's own pages are linked, whatever the text names.

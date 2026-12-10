@@ -172,6 +172,7 @@ async function start(): Promise<void> {
         if (/^https?:\/\//i.test(url)) void shell.openExternal(url).catch((err) => log(`open ${url}: ${(err as Error).message}`));
       },
       reveal: (file) => shell.showItemInFolder(file),
+      trash: (file) => shell.trashItem(file),
     },
   });
   host = await hostStarting;

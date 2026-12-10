@@ -60,8 +60,10 @@ async function graphicsCard(): Promise<boolean> {
 }
 
 async function loadModel(size: ModelSize): Promise<{ run: Recogniser; device: Device }> {
-  const { pipeline, env } = await import("@huggingface/transformers");
+  const { pipeline, env, LogLevel } = await import("@huggingface/transformers");
   env.allowLocalModels = false;
+  // The runtime's notes about which operator runs where are of no use to anyone reading the app's console.
+  env.logLevel = LogLevel.ERROR;
   // The runtime ships with the app, so it is read from there and not from a public CDN.
   env.useWasmCache = false;
   const wasm = env.backends.onnx.wasm;

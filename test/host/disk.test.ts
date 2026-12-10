@@ -17,7 +17,7 @@ describe("readJson and writeJson", () => {
     const dir = tmp();
     const file = path.join(dir, "x.json");
     expect(readJson(file, { a: 1 })).toEqual({ a: 1 });
-    for (const text of ["", "{", "null", "42", '"text"', "[]", "true", "\u0000\u0000"]) {
+    for (const text of ["", "{", "null", "42", '"text"', "[]", "true", "\x00\x00"]) {
       fs.writeFileSync(file, text);
       expect(readJson(file, { a: 1 }), text).toEqual({ a: 1 });
     }
@@ -205,7 +205,7 @@ describe("store helpers", () => {
     fc.assert(
       fc.property(fc.string({ unit: "grapheme", maxLength: 80 }), fc.string({ unit: "grapheme", maxLength: 80 }), (a, b) => {
         // A NUL cannot be in a path at all.
-        fc.pre(!a.includes("\u0000") && !b.includes("\u0000"));
+        fc.pre(!a.includes("\x00") && !b.includes("\x00"));
         const ka = projectKey(`/root/${a}`);
         expect(ka).toMatch(/^[\w.-]{1,40}-[0-9a-f]{10}$/);
         expect(ka.length).toBeLessThanOrEqual(51);

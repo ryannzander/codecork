@@ -202,6 +202,8 @@ export function ask(opts: PromptOptions): Promise<string | null> {
     const backdrop = h("div", { class: "backdrop", onpointerdown: (e: PointerEvent) => e.target === backdrop && done(null) }, box);
     box.addEventListener("keydown", (e) => {
       e.stopPropagation();
+      // Swallow the key: whatever gets the focus next must not receive it as typing.
+      if (e.key === "Enter" || e.key === "Escape") e.preventDefault();
       if (e.key === "Enter") submit();
       if (e.key === "Escape") done(null);
     });

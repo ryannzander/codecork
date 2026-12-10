@@ -197,7 +197,17 @@ function killTree(child: ChildProcess): Promise<void> {
       resolve();
       return;
     }
-    const timer = setTimeout(resolve, 3000);
+    // A dev server that ignores the polite request is not allowed to outlive the app.
+    const pid = child.pid;
+    const timer = setTimeout(() => {
+      try {
+        if (process.platform !== "win32") process.kill(-pid, "SIGKILL");
+        else child.kill("SIGKILL");
+      } catch {
+        /* already gone */
+      }
+      resolve();
+    }, 3000);
     child.once("exit", () => {
       clearTimeout(timer);
       resolve();

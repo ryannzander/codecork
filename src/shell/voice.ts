@@ -321,6 +321,11 @@ export function createDictation(opts: DictationOptions): { toggle(): void; stop(
   const fail = (err: unknown): void => {
     const problem: Problem = err instanceof VoiceError ? err.problem : "other";
     leave();
+    // The engine was taken away on purpose (another message box started loading a different model): not a failure.
+    if (problem === "cancelled") {
+      opts.onState("idle");
+      return;
+    }
     // After a crash or a failed allocation the worker is in an unknown state: start a new one next time.
     if (problem === "crash" || problem === "memory" || problem === "other") engine.kill();
     opts.onState("error", explain(problem, model));
@@ -343,6 +348,12 @@ export function createDictation(opts: DictationOptions): { toggle(): void; stop(
         // A model that is already on this computer loads in a blink; only a real download is worth reporting.
         if (mine !== run || total <= 0 || Date.now() - began < DOWNLOAD_AFTER_MS) return;
         const fraction = Math.min(1, loaded / total);
+        // Everything has arrived; what is left is starting the model up.
+        if (fraction >= 1) {
+          opts.onProgress?.(null);
+          opts.onState("loading");
+          return;
+        }
         opts.onProgress?.(fraction);
         opts.onState("loading", `Downloading the speech model (${Math.max(1, Math.round(total / 1e6))} MB, one time)… ${Math.floor(fraction * 100)}%`);
       });
@@ -351,7 +362,12 @@ export function createDictation(opts: DictationOptions): { toggle(): void; stop(
 
       const opened = await openMicrophone(
         (block) => mine === run && heard(block),
-        () => mine === run && fail(new VoiceError("mic-lost")),
+        () => {
+          if (mine !== run || phase !== "listening") return;
+          // Unplugged mid-sentence: say so, and still write down what was heard.
+          toast(explain("mic-lost", model), { bad: true, ms: 6000 });
+          finish();
+        },
       );
       if (mine !== run) {
         opened.close();

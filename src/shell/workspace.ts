@@ -11,7 +11,7 @@ import * as tree from "./layout/tree";
 import type { Layout, Side } from "./layout/tree";
 import { toast } from "./menu";
 import { kindOf, split } from "./panes";
-import { app, on } from "./rpc";
+import { app, on, service } from "./rpc";
 import { projectChanged, projectKey, putChat, save, saved, state } from "./store";
 
 export const dock = new Dock();
@@ -164,8 +164,14 @@ export function openTerminal(fresh = false): void {
     dock.focus(existing[existing.length - 1]!);
     return;
   }
-  const n = Math.max(0, ...existing.map((p) => Number(split(p).arg) || 0)) + 1;
-  openBottom(`term:${n}`);
+  const next = (taken: number[]): void => openBottom(`term:${Math.max(0, ...taken) + 1}`);
+  const shown = existing.map((p) => Number(split(p).arg) || 0);
+  if (!fresh) return next(shown);
+  // Shells whose tabs are hidden keep their numbers; a new terminal must not land on one of them.
+  void service<{ list(): Array<{ id: string }> }>("term")
+    .list()
+    .then((live) => live.map((t) => Number(t.id) || 0), () => [] as number[])
+    .then((live) => next([...shown, ...live]));
 }
 
 export function openBottom(pane: string): void {

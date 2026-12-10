@@ -40,6 +40,8 @@ export function termTheme(): ITheme {
     scrollbarSliderBackground: v("--term-scroll"),
     scrollbarSliderHoverBackground: v("--term-scroll-hover"),
     scrollbarSliderActiveBackground: v("--term-scroll-hover"),
+    // Setting a scrollbar width also draws a line down its edge; this keeps it out of sight.
+    overviewRulerBorder: v("--bg"),
   };
   for (const name of ANSI) {
     theme[name] = v(`--term-${name}`);

@@ -143,6 +143,8 @@ const MAX_PROMPT_WINDOWS = 8_000;
 const MAX_MESSAGE = 50_000;
 const MAX_SESSIONS = 100;
 const MAX_RUNNING = 4;
+/** How long an id at the very end of the output must stay unchanged before it is taken as complete. */
+const STABLE = 1500;
 const EXPECTED_VERSION = "2.1.341";
 
 const ID = /(?:session|cse)_[A-Za-z0-9_-]{4,120}/;
@@ -409,7 +411,6 @@ interface NodePty {
 /** Loaded on first use: it is a native module, and most launches of the app never start a cloud session. */
 function loadPty(): NodePty {
   try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
     return require("@lydell/node-pty") as NodePty;
   } catch {
     throw new CloudError("terminal", "This build of CodeCork cannot open the hidden terminal Claude Code needs to start a cloud session.", "Start it yourself: run the command below in a terminal, then add the session here by its link.");
@@ -460,20 +461,24 @@ interface Created {
   url: string;
   title?: string;
   note?: string;
+  /** The id is the last thing printed so far, so the rest of it may still be on its way. */
+  open?: boolean;
 }
 
 /** The new session's id and link, from the lines the CLI prints once it exists. */
 export function parseCreated(text: string): Created | undefined {
   const link = SESSION_URL.exec(text);
-  const id = link?.[2] ?? new RegExp(`claude --teleport\\s+(${ID.source})`).exec(text)?.[1] ?? new RegExp(`Session ID:\\s*(${ID.source})`).exec(text)?.[1];
-  if (!id) return undefined;
+  const match = link ?? new RegExp(`claude --teleport\\s+(${ID.source})`).exec(text) ?? new RegExp(`Session ID:\\s*(${ID.source})`).exec(text);
+  const id = link?.[2] ?? match?.[1];
+  if (!match || !id) return undefined;
+  const open = match.index + match[0].length >= text.trimEnd().length || undefined;
   const title = /Created (?:cloud|remote) session:[ \t]*([^\n]+)/.exec(text)?.[1]?.trim().slice(0, 80);
   const note = [/^Branch [^\n]+ is not on GitHub[^\n]*/m, /^Left on this machine:[^\n]*/m]
     .map((re) => re.exec(text)?.[0]?.trim())
     .filter(Boolean)
     .join(" ")
     .slice(0, 400);
-  return { id, url: sessionUrl(link?.[1], id), title: title || undefined, note: note || undefined };
+  return { id, url: sessionUrl(link?.[1], id), title: title || undefined, note: note || undefined, open };
 }
 
 interface LaunchOptions {
@@ -506,8 +511,8 @@ function launch(o: LaunchOptions): Promise<Created> {
     let settled = false;
     let trusted = false;
     let answering = false;
-    /** The id seen at the last reading: it counts once a second reading agrees, so half a line is never taken for all of it. */
-    let seen: string | undefined;
+    /** An id that ended where the output ended, and since when: it counts once more text follows, the CLI leaves, or nothing has changed for a while. */
+    let seen: { id: string; at: number } | undefined;
     let quietTimer: NodeJS.Timeout | undefined;
     const handle = { kill: () => kill() };
     o.running.add(handle);
@@ -574,20 +579,21 @@ function launch(o: LaunchOptions): Promise<Created> {
 
     const read = (): void => {
       if (settled || answering) return;
-      // Both readings: the stream in order (survives a cleared screen) and the screen as it stands (exact wording).
-      const text = `${plainText(raw)}\n${screen.lines().filter((l) => l.trim()).join("\n")}`;
-      const made = parseCreated(text);
+      const stream = plainText(raw);
+      const made = parseCreated(stream);
       if (made) {
-        if (exit !== undefined || seen === made.id) settle(() => resolve(made), true);
-        else {
-          seen = made.id;
+        // A link cut off by the end of the output so far may be half a link.
+        if (seen?.id !== made.id) seen = { id: made.id, at: Date.now() };
+        if (!made.open || exit !== undefined || Date.now() - seen.at >= STABLE) settle(() => resolve({ ...made, open: undefined }), true);
+        else
           quietTimer ??= setTimeout(() => {
             quietTimer = undefined;
             read();
           }, o.quiet);
-        }
         return;
       }
+      // Both readings: the stream in order (survives a cleared screen) and the screen as it stands (exact wording).
+      const text = `${stream}\n${screen.lines().filter((l) => l.trim()).join("\n")}`;
       const problem = diagnose(text, o.version);
       if (problem?.code === "trust" && o.trust && !trusted && exit === undefined) {
         void answerTrust();

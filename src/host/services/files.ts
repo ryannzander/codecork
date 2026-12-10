@@ -558,7 +558,15 @@ export function filesService(app: App): Service {
       const { root, full, rel } = await locate(file, { leaf: "keep" });
       if (!rel || full === root) throw new Plain("That is the project itself");
       try {
-        await fsp.rm(full, { recursive: true, force: true });
+        // The desktop app sends it to the system trash; where there is none (or it refuses), it is removed outright.
+        const trash = app.opts.platform?.trash;
+        const trashed = trash
+          ? await trash(full).then(
+              () => true,
+              () => false,
+            )
+          : false;
+        if (!trashed) await fsp.rm(full, { recursive: true, force: true });
         const session = app.session();
         if (session && session.root === root) session.editor.saved(rel);
         changedByUs(root, rel, true);

@@ -28,6 +28,8 @@ export interface Platform {
   pickFolder?: () => Promise<string | null>;
   openExternal?: (url: string) => void;
   reveal?: (file: string) => void;
+  /** Moves a file or folder to the system trash, so a delete can be taken back. */
+  trash?: (file: string) => Promise<void>;
 }
 
 export interface AppOptions {
@@ -500,7 +502,8 @@ export class App {
   }
 
   private async send(req: SendRequest): Promise<{ chat: string } | { error: string }> {
-    const text = typeof req?.text === "string" ? req.text.slice(0, MAX_TEXT) : "";
+    // Cut on a whole character: half of a surrogate pair is not valid text to hand to the CLI.
+    const text = typeof req?.text === "string" ? req.text.slice(0, MAX_TEXT).replace(/[\uD800-\uDBFF]$/, "") : "";
     const images = (Array.isArray(req?.images) ? req.images : []).filter((i) => typeof i === "string" && i.startsWith("data:image/") && i.length < MAX_IMAGE_CHARS).slice(0, MAX_IMAGES);
     if (!text.trim() && images.length === 0) return { error: "Nothing to send" };
     if (req.scratch || !this.current) return this.newProject(text, images);

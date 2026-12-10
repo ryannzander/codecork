@@ -4,7 +4,7 @@
  * bar when the buffer has unsaved text of its own).
  */
 import { openSearchPanel } from "@codemirror/search";
-import { Annotation, Compartment, EditorSelection, EditorState, Text, Transaction, type Extension } from "@codemirror/state";
+import { Annotation, Compartment, EditorSelection, EditorState, Prec, Text, Transaction, type Extension } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import type { FileContent, FilesApi, FilesChanged } from "../../host/services/files";
 import { baseName, dirName, h, iconBtn } from "../dom";
@@ -244,11 +244,14 @@ export function create(file: string, pane: PaneHandle): PaneView {
       language.of(lang ?? []),
       wrapping.of(wrapOn() ? EditorView.lineWrapping : []),
       darkness.of(EditorView.darkTheme.of(isDark())),
-      keymap.of([
-        { key: "Mod-s", scope: "editor search-panel", run: () => (void saveNow(true), true) },
-        { key: "Mod-g", run: () => (void gotoLine(), true) },
-        { key: "Alt-z", run: () => (toggleWrap(), true) },
-      ]),
+      // Ahead of the stock keys, where Mod-G would mean "find next" and open the find bar instead.
+      Prec.high(
+        keymap.of([
+          { key: "Mod-s", scope: "editor search-panel", run: () => (void saveNow(true), true) },
+          { key: "Mod-g", run: () => (void gotoLine(), true) },
+          { key: "Alt-z", run: () => (toggleWrap(), true) },
+        ]),
+      ),
       EditorView.contentAttributes.of({ "aria-label": `${name}, editor` }),
       EditorView.updateListener.of((u) => {
         if (u.docChanged) {
@@ -318,7 +321,10 @@ export function create(file: string, pane: PaneHandle): PaneView {
       ok: "Go",
       check: (value) => (/^\d+(:\d+)?$/.test(value) ? null : "Type a line number, like 42 or 42:8"),
     });
-    if (!answer || view !== v) return;
+    if (!answer) return;
+    // The dialog closes on the key going down; taking focus back in the same breath would hand the editor that Enter as a new line.
+    await new Promise((resolve) => setTimeout(resolve));
+    if (view !== v) return;
     const [l, c] = answer.split(":").map(Number);
     const line = v.state.doc.line(Math.max(1, Math.min(v.state.doc.lines, l ?? 1)));
     const pos = Math.min(line.to, line.from + Math.max(0, (c ?? 1) - 1));

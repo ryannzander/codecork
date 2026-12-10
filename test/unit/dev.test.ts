@@ -291,7 +291,7 @@ describe("McpServer with requests no client should send", () => {
   it("answers 400 to anything that is not a request or a batch of requests", async () => {
     await server.start();
     const { url } = server.open();
-    for (const body of ["", "{", "not json", "\u0000"]) {
+    for (const body of ["", "{", "not json", "\x00"]) {
       const res = await raw(url, body);
       expect(res.status, body).toBe(400);
       expect((await res.json()).error.code).toBe(-32700);
