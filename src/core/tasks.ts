@@ -848,7 +848,8 @@ export class TaskManager {
     const root = this.host.editor.root;
     const abs = path.resolve(root, file);
     const rel = path.relative(root, abs);
-    if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return null;
+    // A name may begin with two dots ("..notes"); only ".." as a whole step leads out.
+    if (!rel || rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return null;
     return rel.split(path.sep).join("/");
   }
 

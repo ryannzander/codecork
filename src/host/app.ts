@@ -722,6 +722,7 @@ export class App {
         const s = this.session();
         if (s) await this.startPreview(s, true);
       },
+      logs: () => this.session()?.logs ?? "",
       setDevServer: async (url) => {
         const root = this.current;
         if (!root) return;

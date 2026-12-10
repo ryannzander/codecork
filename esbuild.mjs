@@ -16,7 +16,8 @@ const targets = [
   { entryPoints: ["src/server.ts"], outfile: "dist/server.js", platform: "node", format: "cjs", target: "node20", external: native },
   // The window's UI. Split so the editor, the terminal and dictation load only when first used.
   {
-    entryPoints: { main: "src/shell/main.ts" },
+    // Dictation's worker and audio worklet are started by address, so each is a file of its own.
+    entryPoints: { main: "src/shell/main.ts", "voice-worker": "src/shell/voice-worker.ts", "voice-worklet": "src/shell/voice/worklet.ts" },
     outdir: "dist/shell",
     platform: "browser",
     format: "esm",
@@ -40,6 +41,16 @@ const name = (t) => t.outfile ?? t.outdir;
 const selected = (only ? targets.filter((t) => name(t).includes(only)) : targets).filter((t) => Object.values(t.entryPoints).every((f) => fs.existsSync(f)));
 
 if (!only && !watch) fs.rmSync("dist/shell", { recursive: true, force: true });
+// The speech model's runtime is served by the app itself, so dictation never depends on a public CDN.
+if (selected.some((t) => t.outdir === "dist/shell")) {
+  fs.mkdirSync("dist/shell/ort", { recursive: true });
+  for (const ext of ["mjs", "wasm"]) {
+    const file = `ort-wasm-simd-threaded.asyncify.${ext}`;
+    const from = `node_modules/onnxruntime-web/dist/${file}`;
+    const to = `dist/shell/ort/${file}`;
+    if (!fs.existsSync(to) || fs.statSync(to).size !== fs.statSync(from).size) fs.copyFileSync(from, to);
+  }
+}
 if (watch) {
   for (const t of selected) await (await context({ ...common, ...t })).watch();
 } else {

@@ -1,0 +1,292 @@
+#!/usr/bin/env node
+/**
+ * Stands in for the Claude Code CLI's cloud-session commands in tests and in the browser demo.
+ * Everything it does not handle itself (the stream-json agent) is handed to ../fake-claude unchanged.
+ *
+ * What it imitates, and where each shape comes from:
+ *   --version, --help                        the flag list of Claude Code 2.1.341
+ *   auth status --json                       {loggedIn, authMethod, apiProvider}, exit 1 when signed out
+ *   --cloud <task>                           needs a terminal (the real CLI refuses a pipe and --print with these
+ *                                            exact messages); prints "Created cloud session / View / Resume with"
+ *   -p --cloud <id> [--output-format json]   the follow-up form: {ok, session_id, url} or {ok:false, session_id, error}
+ *   --teleport <id> -p … --output-format json  one JSON result with the local session_id
+ *
+ * FAKE_CLOUD_MODE (or the file named by FAKE_CLOUD_MODE_FILE, read on every run) is a comma list of:
+ *   signed-out, api-key, old, untrusted, setup, teleport-dirty, teleport-fail, no-auth-command
+ * A task containing FAKE:<name> picks a one-off behaviour:
+ *   FAKE:garbage  FAKE:hang  FAKE:fail  FAKE:branch  FAKE:slow  FAKE:stay  FAKE:tui  FAKE:nourl
+ * A follow-up containing FAKE:archived or FAKE:missing fails the way the real CLI words it.
+ *
+ * FAKE_CLOUD_LOG=<file> appends one JSON line per run (args, cwd, whether stdout is a terminal, stdin).
+ */
+const fs = require("node:fs");
+const path = require("node:path");
+const { spawn } = require("node:child_process");
+const { randomBytes, randomUUID } = require("node:crypto");
+
+const args = process.argv.slice(2);
+const has = (name) => args.includes(name);
+const flag = (name) => {
+  const eq = args.find((a) => a.startsWith(`${name}=`));
+  if (eq) return eq.slice(name.length + 1);
+  const i = args.indexOf(name);
+  return i >= 0 ? args[i + 1] : undefined;
+};
+
+function modes() {
+  let raw = process.env.FAKE_CLOUD_MODE ?? "";
+  if (process.env.FAKE_CLOUD_MODE_FILE) {
+    try {
+      raw += `,${fs.readFileSync(process.env.FAKE_CLOUD_MODE_FILE, "utf8")}`;
+    } catch {
+      /* no file: no extra modes */
+    }
+  }
+  return new Set(raw.split(/[,\s]+/).filter(Boolean));
+}
+const mode = modes();
+const old = mode.has("old");
+
+function note(extra) {
+  if (!process.env.FAKE_CLOUD_LOG) return;
+  try {
+    fs.appendFileSync(process.env.FAKE_CLOUD_LOG, `${JSON.stringify({ pid: process.pid, args, cwd: process.cwd(), tty: !!process.stdout.isTTY, bundle: process.env.CCR_FORCE_BUNDLE ?? null, apiKey: !!process.env.ANTHROPIC_API_KEY, ...extra })}\n`);
+  } catch {
+    /* the test's folder is gone */
+  }
+}
+
+const out = (s) => process.stdout.write(s);
+const err = (s) => process.stderr.write(s);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const isSession = (s) => /^(?:https?:\/\/)?(?:[a-z0-9.-]+\/code\/)?(?:session|cse)_[A-Za-z0-9_-]+/i.test(s ?? "");
+const sessionOf = (s) => /((?:session|cse)_[A-Za-z0-9_-]+)/.exec(s)[1];
+const newId = () => `session_01${randomBytes(16).toString("base64").replace(/[^A-Za-z0-9]/g, "").slice(0, 22).padEnd(22, "x")}`;
+
+function passThrough() {
+  const child = spawn(process.execPath, [path.join(__dirname, "..", "fake-claude"), ...args], { stdio: "inherit" });
+  child.on("exit", (code, signal) => process.exit(signal ? 1 : (code ?? 0)));
+  for (const s of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(s, () => child.kill(s));
+}
+
+const HELP = `Usage: claude [options] [command] [prompt]
+
+Options:
+  --add-dir <directories...>            More directories Claude can access
+${old ? "" : "  --cloud [description|session_id|url]  Create a cloud session with the given\n                                        description, or attach to an existing\n                                        one by session ID or claude.ai/code URL\n"}  -c, --continue                        Continue the most recent conversation
+  --model <model>                       Model for the current session.
+  -p, --print                           Print response and exit
+  --remote-control [name]               Start an interactive session with Remote Control
+  -r, --resume [value]                  Resume a conversation by session ID
+${old ? "" : "  --teleport [session]                  Resume a teleport session, optionally\n                                        specify session ID or link\n"}  -v, --version                         Output the version number
+
+Commands:
+  auth                                  Manage authentication
+`;
+
+function readStdin() {
+  return new Promise((resolve) => {
+    if (process.stdin.isTTY) return resolve("");
+    let data = "";
+    process.stdin.setEncoding("utf8");
+    process.stdin.on("data", (d) => (data += d));
+    process.stdin.on("end", () => resolve(data));
+    process.stdin.on("error", () => resolve(data));
+  });
+}
+
+/** One key press from the terminal, as the bytes it sends. */
+function key() {
+  return new Promise((resolve) => process.stdin.once("data", (d) => resolve(String(d))));
+}
+
+/** The folder-trust question, drawn the way the real one arrives: positioned text, spaces as cursor moves. */
+async function trustDialog() {
+  process.stdin.setRawMode?.(true);
+  process.stdin.resume();
+  let at = 0;
+  const gap = (s) => s.replace(/ /g, "\x1b[1C");
+  const draw = () => {
+    out("\x1b[2J\x1b[H");
+    out(`${gap(" Accessing workspace:")}\r\n\r\n ${process.cwd()}\r\n\r\n`);
+    out(`${gap(" Quick safety check: Is this a project you created or one you trust?")}\r\n\r\n`);
+    out(`${gap(" Claude Code'll be able to read, edit, and execute files here.")}\r\n\r\n`);
+    out(` ${at === 0 ? "❯" : " "} ${gap("No, exit")}\r\n ${at === 1 ? "❯" : " "} ${gap("Yes, I trust this folder")}\r\n\r\n`);
+    out(gap(" enter to confirm · esc to cancel\r\n"));
+  };
+  for (;;) {
+    draw();
+    const k = await key();
+    if (k === "\x1b[B") at = Math.min(1, at + 1);
+    else if (k === "\x1b[A") at = Math.max(0, at - 1);
+    else if (k === "\r" || k === "\n") break;
+    else if (k === "\x1b" || k === "\x03") {
+      at = 0;
+      break;
+    }
+  }
+  out("\x1b[2J\x1b[H");
+  if (at !== 1) {
+    out("Claude Code didn't start because this folder isn't trusted.\r\nRun claude again and choose Yes, or run it in another folder.\r\n");
+    process.exit(1);
+  }
+  process.stdin.setRawMode?.(false);
+  process.stdin.pause();
+}
+
+async function createSession(task) {
+  note({ event: "create", task });
+  if (!process.stdout.isTTY) {
+    err("Error: --cloud requires an interactive terminal.\nNon-interactive runs (piped stdout, --init-only, --sdk-url) run locally and would silently ignore --cloud. Drop --cloud, or run in an interactive terminal.\n");
+    process.exit(1);
+  }
+  if (mode.has("setup")) {
+    out("\x1b[2J\x1b[HWelcome\x1b[1Cto\x1b[1CClaude\x1b[1CCode\r\n\r\nLet's\x1b[1Cget\x1b[1Cstarted.\r\n\r\nChoose\x1b[1Cthe\x1b[1Ctext\x1b[1Cstyle\x1b[1Cthat\x1b[1Clooks\x1b[1Cbest\x1b[1Cwith\x1b[1Cyour\x1b[1Cterminal\r\n ❯ Dark mode\r\n   Light mode\r\n");
+    await sleep(600_000);
+  }
+  if (mode.has("untrusted")) await trustDialog();
+  if (mode.has("signed-out")) {
+    out("\x1b[38;5;211mError: Cloud sessions need a claude.ai sign-in. Run `claude auth login` (or /login in a local session), then try again.\x1b[39m\r\n");
+    process.exit(1);
+  }
+  if (mode.has("api-key")) {
+    out("\x1b7\x1b[r\x1b8\x1b[?25h\x1b[38;5;211mError: Unable to get organization UUID\x1b[39m\r\r\n");
+    process.exit(1);
+  }
+  if (task.includes("FAKE:hang")) await sleep(600_000);
+  if (task.includes("FAKE:slow")) await sleep(400);
+  if (task.includes("FAKE:garbage")) {
+    out("\x1b[2J\x1b[H\x1b[?25l █▓░ %%% 0x7f \x07 lorem ipsum {\"ok\":\r\n\x1b[31mzzz\x1b[0m\r\n");
+    process.exit(0);
+  }
+  if (task.includes("FAKE:fail")) {
+    out("Error: Unable to create cloud session\r\n");
+    process.exit(1);
+  }
+  const id = newId();
+  const title = task.replace(/FAKE:\w+/g, "").replace(/\s+/g, " ").trim().slice(0, 50) || "Untitled";
+  if (task.includes("FAKE:branch")) out("Branch feature/login is not on GitHub, so this session starts from the default branch main.\r\n");
+  if (task.includes("FAKE:tui")) {
+    // The same three lines, but painted like a full-screen program would paint them.
+    out(`\x1b[?1049h\x1b[2J\x1b[3;2H\x1b[1mCreated\x1b[1Ccloud\x1b[1Csession:\x1b[0m\x1b[1C${title.replace(/ /g, "\x1b[1C")}`);
+    out(`\x1b[4;2HView:\x1b[1C\x1b]8;;https://claude.ai/code/${id}\x07https://claude.ai/code/${id}?from=cli&m=0\x1b]8;;\x07`);
+    out(`\x1b[5;2HResume\x1b[1Cwith:\x1b[1Cclaude\x1b[1C--teleport\x1b[1C${id}\x1b[6;1H`);
+  } else if (task.includes("FAKE:nourl")) {
+    out(`Created cloud session: ${title}\r\nResume with: claude --teleport ${id}\r\n`);
+  } else {
+    out(`Created cloud session: ${title}\r\nView: https://claude.ai/code/${id}?from=cli&m=0\r\nResume with: claude --teleport ${id}\r\n`);
+  }
+  note({ event: "created", id });
+  if (task.includes("FAKE:stay")) await sleep(600_000);
+  process.exit(0);
+}
+
+async function followUp(target) {
+  const json = flag("--output-format") === "json";
+  const id = sessionOf(target);
+  const positional = args.filter((a, i) => !a.startsWith("-") && a !== target && args[i - 1] !== "--output-format" && args[i - 1] !== "--model")[0];
+  const message = positional ?? (await readStdin());
+  note({ event: "follow-up", id, message });
+  const fail = (error) => {
+    if (json) out(`${JSON.stringify({ ok: false, session_id: id, error })}\n`);
+    err(`Error: failed to send message to cloud session ${id}: ${error}\n`);
+    process.exit(1);
+  };
+  if (mode.has("signed-out") || mode.has("api-key")) fail("Unable to get organization UUID");
+  if (!message.trim()) {
+    err("Error: non-interactive --cloud <session_id> requires a prompt (positional or stdin).\n");
+    process.exit(1);
+  }
+  if (message.includes("FAKE:archived")) fail(`cloud session ${id} is archived and cannot accept new messages`);
+  if (message.includes("FAKE:missing")) fail(`Session not found: ${id}`);
+  if (message.includes("FAKE:hang")) await sleep(600_000);
+  const url = `https://claude.ai/code/${id}?from=cli&m=0`;
+  out(json ? `${JSON.stringify({ ok: true, session_id: id, url })}\n` : `Sent to cloud session.\nSession ID: ${id}\nView: ${url}\n`);
+  process.exit(0);
+}
+
+async function teleport(target) {
+  note({ event: "teleport", target });
+  if (!has("-p") && !has("--print") && !process.stdout.isTTY) {
+    err("Error: --teleport without --print needs a terminal.\n");
+    process.exit(1);
+  }
+  if (mode.has("signed-out") || mode.has("api-key")) {
+    err("Unable to get organization UUID for constructing session URL\n");
+    process.exit(1);
+  }
+  if (mode.has("teleport-dirty")) {
+    err("Error: You have uncommitted changes. Commit or stash them before using --teleport.\n");
+    process.exit(1);
+  }
+  const session = randomUUID();
+  if (mode.has("teleport-fail")) {
+    err(`Error: Session not found: ${sessionOf(target)}\n`);
+    out(`${JSON.stringify({ type: "result", subtype: "error_during_execution", is_error: true, num_turns: 0, session_id: session, total_cost_usd: 0 })}\n`);
+    process.exit(1);
+  }
+  if (mode.has("teleport-hang")) await sleep(600_000);
+  await sleep(150);
+  const result = "- Added the sign-in form and its validation\n- Tests pass in the cloud session\n- Left to do: the password reset page";
+  out(`${JSON.stringify({ type: "result", subtype: "success", is_error: false, duration_ms: 1500, num_turns: 1, result, session_id: session, total_cost_usd: 0.0123 })}\n`);
+  process.exit(0);
+}
+
+async function main() {
+  if (has("--input-format")) return passThrough();
+  if (args[0] === "--version" || args[0] === "-v") {
+    note({ event: "version" });
+    out(`${old ? "1.0.20" : "2.1.341"} (Claude Code)\n`);
+    return;
+  }
+  if (args[0] === "--help" || args[0] === "-h") {
+    out(HELP);
+    return;
+  }
+  if (args[0] === "auth") {
+    note({ event: "auth" });
+    if (old || mode.has("no-auth-command")) {
+      err("error: unknown command 'auth'\n");
+      process.exit(1);
+    }
+    if (args[1] !== "status") return passThrough();
+    if (mode.has("signed-out")) {
+      out(`${JSON.stringify({ loggedIn: false, authMethod: "none", apiProvider: "firstParty" }, null, 2)}\n`);
+      process.exit(1);
+    }
+    out(`${JSON.stringify({ loggedIn: true, authMethod: mode.has("api-key") ? "api_key" : "claude.ai", apiProvider: "firstParty", email: "dev@example.com", subscriptionType: "max" }, null, 2)}\n`);
+    return;
+  }
+  const cloudArg = args.find((a) => a.startsWith("--cloud=") || a.startsWith("--remote="));
+  const cloudFlag = cloudArg ? cloudArg.split("=")[0] : has("--cloud") ? "--cloud" : has("--remote") ? "--remote" : undefined;
+  if (cloudFlag) {
+    if (old && cloudFlag === "--cloud") {
+      err("error: unknown option '--cloud'\n");
+      process.exit(1);
+    }
+    const value = flag(cloudFlag) ?? "";
+    const print = has("-p") || has("--print");
+    if (isSession(value)) {
+      if (!print) {
+        err("Error: Attaching to an existing cloud session is not enabled for your account.\n");
+        process.exit(1);
+      }
+      return followUp(value);
+    }
+    if (print) {
+      err("Error: --cloud cannot be combined with --print.\nStarting a new cloud session with --cloud is interactive only: drop --print, or drop --cloud to run locally.\n");
+      process.exit(1);
+    }
+    return createSession(value);
+  }
+  if (has("--teleport")) {
+    if (old) {
+      err("error: unknown option '--teleport'\n");
+      process.exit(1);
+    }
+    return teleport(flag("--teleport") ?? "");
+  }
+  return passThrough();
+}
+
+void main();

@@ -2,12 +2,27 @@
  * The app's EditorPort: edits go straight to disk, and the code pane hears
  * about each one so it can show the file and tint what changed.
  */
+import { lstatSync, realpathSync } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { StaleEditError, type ApplyOptions, type EditorPort } from "../core/editor";
 import { applySpan, lineOf, type Span } from "../core/edits";
 
 export type EditorEmit = (name: string, data: unknown) => void;
+
+function within(root: string, full: string): boolean {
+  const rel = path.relative(root, full);
+  // A name may begin with two dots ("..notes"); only ".." as a whole step leads out.
+  return rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+
+function isLink(file: string): boolean {
+  try {
+    return lstatSync(file).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
 
 export class AppEditor implements EditorPort {
   /** Text that failed the syntax gate and has not been written, per file. */
@@ -20,15 +35,39 @@ export class AppEditor implements EditorPort {
 
   /** Absolute path for a project-relative file; null when it would leave the project. */
   abs(file: string): string | null {
+    if (typeof file !== "string" || file.includes("\0")) return null;
     const full = path.resolve(this.root, file);
-    const rel = path.relative(this.root, full);
-    return rel.startsWith("..") || path.isAbsolute(rel) ? null : full;
+    return within(this.root, full) ? full : null;
   }
 
+  /** The path for reading or writing: inside the project by name, and still inside once links are followed. */
   private must(file: string): string {
     const full = this.abs(file);
-    if (!full) throw new Error(`${file} is outside the project`);
+    if (!full || !this.staysInside(full)) throw new Error(`${file} is outside the project`);
     return full;
+  }
+
+  /** False when a link along the path leads out of the project. Checked from the deepest part that exists, as a write would follow it. */
+  private staysInside(full: string): boolean {
+    let root: string;
+    try {
+      root = realpathSync(this.root);
+    } catch {
+      // The project folder itself is gone: the read or write that follows will say so.
+      return true;
+    }
+    let probe = full;
+    for (;;) {
+      try {
+        return within(root, realpathSync(probe));
+      } catch {
+        // A link to nowhere would be followed by a write; a plain gap in the path is fine.
+        if (isLink(probe)) return false;
+        const parent = path.dirname(probe);
+        if (parent === probe || probe === this.root) return true;
+        probe = parent;
+      }
+    }
   }
 
   async read(file: string): Promise<string> {
@@ -37,7 +76,7 @@ export class AppEditor implements EditorPort {
 
   async exists(file: string): Promise<boolean> {
     const full = this.abs(file);
-    if (!full) return false;
+    if (!full || !this.staysInside(full)) return false;
     return fs.stat(full).then((s) => s.isFile(), () => false);
   }
 

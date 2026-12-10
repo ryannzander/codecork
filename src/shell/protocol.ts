@@ -122,6 +122,8 @@ export interface AppApi {
   pickFolder(): Promise<string | null>;
   browse(dir?: string): DirListing;
   restartPreview(): Promise<void>;
+  /** The dev server's recent output; what comes after arrives as `preview`/`log` pushes. */
+  logs(): string;
   setDevServer(url: string): Promise<void>;
   openExternal(target: string): void;
   /** Opens the project in another editor ("vscode", "cursor", "zed", "windsurf") or its folder ("folder"). */

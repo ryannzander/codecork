@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { applyEvent, newChat, type Chat, type ChatEvent } from "../core/chat";
+import { applyEvent, newChat, type Chat, type ChatEvent, type Item } from "../core/chat";
 import { JsonFile } from "./disk";
 
 const MAX_CHATS = 60;
@@ -71,6 +71,47 @@ function validChat(c: unknown): c is Chat {
   return typeof chat.id === "string" && typeof chat.title === "string" && Array.isArray(chat.items) && typeof chat.updatedAt === "number";
 }
 
+function validBlock(b: unknown): boolean {
+  if (!b || typeof b !== "object") return false;
+  const block = b as Record<string, unknown>;
+  switch (block.type) {
+    case "text":
+      return typeof block.text === "string";
+    case "tool":
+      return typeof block.label === "string";
+    case "todo":
+      return Array.isArray(block.items) && block.items.every((t) => !!t && typeof t === "object" && typeof (t as { text?: unknown }).text === "string");
+    case "ask":
+      return typeof block.id === "string" && typeof block.title === "string" && typeof block.detail === "string";
+    default:
+      return false;
+  }
+}
+
+/** Drops what a damaged or hand-edited file put where a message should be: one bad entry must not cost the project its chats. */
+function validItem(i: unknown): i is Item {
+  if (!i || typeof i !== "object") return false;
+  const item = i as { kind?: unknown; id?: unknown; text?: unknown; blocks?: unknown; state?: unknown };
+  if (typeof item.id !== "string") return false;
+  if (item.kind === "user") return typeof item.text === "string";
+  if (item.kind !== "agent" || !Array.isArray(item.blocks)) return false;
+  item.blocks = item.blocks.filter(validBlock);
+  if (item.state !== "done" && item.state !== "failed" && item.state !== "running") item.state = "stopped";
+  return true;
+}
+
+/** A dev server address the preview can be pointed at, or null. */
+export function devServerAddress(value: unknown): string | null {
+  if (typeof value !== "string" || value.length > 500) return null;
+  const text = value.trim();
+  try {
+    const url = new URL(text);
+    return (url.protocol === "http:" || url.protocol === "https:") && url.hostname ? text : null;
+  } catch {
+    return null;
+  }
+}
+
 /** One project's chats. */
 export class ChatStore {
   private readonly file: JsonFile<ChatsFile>;
@@ -78,7 +119,10 @@ export class ChatStore {
   constructor(file: string) {
     this.file = new JsonFile<ChatsFile>(file, { chats: [] }, 800);
     const v = this.file.value;
-    v.chats = (Array.isArray(v.chats) ? v.chats : []).filter(validChat).map(settle);
+    v.chats = (Array.isArray(v.chats) ? v.chats : []).filter(validChat).map((chat) => {
+      chat.items = chat.items.filter(validItem);
+      return settle(chat);
+    });
     if (typeof v.active !== "string") delete v.active;
   }
 
@@ -169,6 +213,14 @@ export class Store {
     this.projects = new JsonFile<ProjectsFile>(path.join(dataDir, "projects.json"), { projects: [] }, 200);
     const v = this.projects.value;
     v.projects = (Array.isArray(v.projects) ? v.projects : []).filter((p) => p && typeof p.path === "string" && typeof p.openedAt === "number");
+    for (const p of v.projects) {
+      // Rules decide what runs without asking, and the address is handed to the proxy: neither is taken on trust from the file.
+      if (p.rules !== undefined) p.rules = Array.isArray(p.rules) ? p.rules.filter((r) => typeof r === "string" && r.length > 0 && r.length <= 200) : [];
+      const url = devServerAddress(p.devServerUrl);
+      if (url) p.devServerUrl = url;
+      else delete p.devServerUrl;
+    }
+    if (typeof v.last !== "string") delete v.last;
   }
 
   // ---- projects -------------------------------------------------------------
