@@ -191,11 +191,26 @@ describe("searchProject", () => {
     const title = el({ tag: "h2", text: "Another card", classes: "card-title" });
     const hit = await searchProject(title, [], opts(root));
     expect(hit.sure).toEqual({ file: "src/Card.jsx", line: 4, by: "classes" });
+    expect(hit.text).toEqual({ file: "src/App.jsx", line: 8 });
     // Where the text is written is still offered, as a guess.
     expect(hit.guesses).toContainEqual({ file: "src/App.jsx", line: 8, why: "contains its text" });
     const out = await withEvidence(task(title), opts(root));
-    expect(out.target).toMatchObject({ src: "src/Card.jsx:4:1", via: "classes", likely: true });
-    expect(sourceBits(out.target)).toEqual(["written at src/Card.jsx:4:1 (a guess: the only place in the project where a <h2> with its classes is written)"]);
+    expect(out.target).toMatchObject({ src: "src/Card.jsx:4:1", via: "classes", likely: true, textAt: "src/App.jsx:8:1" });
+    expect(sourceBits(out.target)).toEqual([
+      "written at src/Card.jsx:4:1 (a guess: the only place in the project where a <h2> with its classes is written)",
+      "its text is written at src/App.jsx:8:1 (a guess: the only place in the project with that text)",
+    ]);
+
+    // The same when a framework reported the element's place (seen with Svelte, Astro and Preact): the words of
+    // a title that are not at that place are looked for, and said to be a guess.
+    const real = fs.realpathSync(root);
+    const told = await withEvidence(task(el({ ...title, found: [{ by: "preact", file: path.join(real, "src/Card.jsx"), line: 4, col: 7 }] })), opts(root));
+    expect(sourceBits(told.target)).toEqual(["written at src/Card.jsx:4:7 (reported by Preact in the running page)", "its text is written at src/App.jsx:8:1 (a guess: the only place in the project with that text)"]);
+    // Words that are where the element is, or that the project never spells out, add nothing. Nor can a page name the place itself.
+    const plain = await withEvidence(task({ ...el({ tag: "p", text: "Every card says this sentence once.", found: [{ by: "preact", file: path.join(real, "src/Card.jsx"), line: 5, col: 7 }] }), textAt: ".env:1:1" }), opts(root));
+    expect(plain.target.textAt).toBeUndefined();
+    const data = await withEvidence(task(el({ ...title, text: "Built from data 9917", found: [{ by: "preact", file: path.join(real, "src/Card.jsx"), line: 4, col: 7 }] })), opts(root));
+    expect(data.target.textAt).toBeUndefined();
 
     // Text written in the element's own tag wins over a tag with its class somewhere else.
     const own = project({ "src/Note.jsx": `<p className="note">\n  Read this note before you go\n</p>\n`, "src/Old.jsx": `<p className="note old">{children}</p>\n` });

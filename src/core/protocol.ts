@@ -50,6 +50,8 @@ export interface ElementInfo {
   path?: string;
   /** Set on the host: who located `src`/`use` when it was not CodeCork's own stamp, e.g. "React"; or how a search did ("search", "classes", "id"). */
   via?: string;
+  /** Set on the host: where the element's text is written (file:line:col), when that is not where the element is. Found by searching. */
+  textAt?: string;
   /** Set on the host: `src` is a line found by searching, not one the page reported. */
   likely?: boolean;
   /** Set on the host: files that may hold the element, best first. */

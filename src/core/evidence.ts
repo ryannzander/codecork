@@ -265,6 +265,8 @@ export interface Search {
    * or, when that text is handed in from elsewhere (`<Card title="…">`), where its tag carries its classes or id.
    */
   sure?: { file: string; line: number; by: "text" | "classes" | "id" };
+  /** The one place its text is written, wherever that is. */
+  text?: { file: string; line: number };
 }
 
 /** Whether the text at `lines[i]` sits in the element's own tag, not in some other tag's attribute or body. */
@@ -337,8 +339,9 @@ export async function searchProject(el: ElementInfo, names: string[], opts: Evid
   const text = finished && textHits === 1 && n.text.length >= 8 ? textAt : undefined;
   const mark = finished && markHits === 1 ? markAt : undefined;
   // Text that is written in another tag was handed to the element (a prop, a slot): its own tag is the better answer.
-  if (mark && !text?.inTag) return { guesses, sure: mark };
-  return { guesses, sure: text ? { file: text.file, line: text.line, by: "text" } : undefined };
+  const at = text && { file: text.file, line: text.line };
+  if (mark && !text?.inTag) return { guesses, sure: mark, text: at };
+  return { guesses, sure: at ? { ...at, by: "text" } : undefined, text: at };
 }
 
 // ---- putting it together ------------------------------------------------------------------------
@@ -374,6 +377,7 @@ async function settle(raw: ElementInfo, opts: EvidenceOptions, search: boolean):
     html: clean(raw.html, 1400),
     found: undefined,
     via: undefined,
+    textAt: undefined,
     likely: undefined,
     guesses: undefined,
     id: oneLine(raw.id, 120) || undefined,
@@ -419,15 +423,24 @@ async function settle(raw: ElementInfo, opts: EvidenceOptions, search: boolean):
   }
   // What the frameworks could name is kept for the agent; the files are in `src`, `use` and the guesses by now.
   if (names.length) el.found = [{ by: namedBy || "the page", names }];
-  if (!el.src && search) {
+  // Words that are not where the element is written were handed to it (a prop, a slot, a translation): worth finding
+  // too. Not for CodeCork's own stamps, which come with the place the component is used and cost no search.
+  const words = needlesOf(raw).text;
+  const at = el.src && el.via ? parseStamp(el.src) : null;
+  const wordsElsewhere = !!at && !el.use && words.length >= 8 && !(read(opts, at.file) ?? "").split("\n").slice(Math.max(0, at.line - 3), at.line + 4).join("\n").includes(words);
+  if (search && (!el.src || wordsElsewhere)) {
     const hit = await searchProject(raw, names, opts).catch((): Search => ({ guesses: [] }));
-    for (const g of hit.guesses) if (!guesses.some((x) => x.file === g.file) && guesses.length < MAX_GUESSES) guesses.push(g);
-    if (hit.sure && !el.use) {
-      // Written in exactly one place: that is taken as where it is, and said to be found by searching.
-      el.src = `${hit.sure.file}:${hit.sure.line}:1`;
-      el.via = hit.sure.by === "text" ? "search" : hit.sure.by;
-      el.likely = true;
+    if (!el.src) {
+      for (const g of hit.guesses) if (!guesses.some((x) => x.file === g.file) && guesses.length < MAX_GUESSES) guesses.push(g);
+      if (hit.sure && !el.use) {
+        // Written in exactly one place: that is taken as where it is, and said to be found by searching.
+        el.src = `${hit.sure.file}:${hit.sure.line}:1`;
+        el.via = hit.sure.by === "text" ? "search" : hit.sure.by;
+        el.likely = true;
+      }
     }
+    const src = el.src ? parseStamp(el.src) : null;
+    if (hit.text && src && !el.use && (hit.text.file !== src.file || Math.abs(hit.text.line - src.line) > 3)) el.textAt = `${hit.text.file}:${hit.text.line}:1`;
   }
   if (guesses.length) el.guesses = guesses;
   return el;
@@ -460,6 +473,7 @@ export function sourceBits(el: ElementInfo): string[] {
     bits.push(`${el.inherited ? "inside the element written" : "written"} at ${el.src}${how}`);
   }
   if (el.use) bits.push(`rendered by the component used at ${el.use}`);
+  if (el.textAt) bits.push(`its text is written at ${el.textAt} (a guess: the only place in the project with that text)`);
   return bits;
 }
 

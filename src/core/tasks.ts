@@ -615,6 +615,7 @@ export class TaskManager {
       if (el.use) wanted.push({ stamp: el.use, role: (l, t) => `uses the component that renders ${what} (line ${l}: ${t})` });
       // A line that was found by searching is said to be one: the model escalates when the code shown is not the element.
       if (el.src) wanted.push({ stamp: el.src, role: (l, t) => `${el.likely ? "probably holds (found by searching, not certain)" : el.use ? "defines the component behind" : el.inherited ? "contains" : "renders"} ${what} (line ${l}: ${t})` });
+      if (el.textAt) wanted.push({ stamp: el.textAt, role: (l, t) => `probably where the text of ${what} is written and handed to it (found by searching, not certain) (line ${l}: ${t})` });
     };
     add(msg.target, "the circled element");
     for (const part of msg.parts) add(part, "a circled element");
