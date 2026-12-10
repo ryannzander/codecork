@@ -617,7 +617,7 @@ function renderPreview(s: ShellState): void {
   if (unstamped && !warn.childElementCount) {
     warn.append(
       h("i", { html: icons.warn }),
-      h("span", {}, "Circle-to-edit is off here. Restart your dev server from a VS Code terminal to turn it on."),
+      h("span", {}, "Select-to-edit is off here. Restart your dev server from a VS Code terminal to turn it on."),
     );
   }
   tip.hidden = !ready || !local.tip || unstamped;
@@ -636,7 +636,7 @@ function renderPreview(s: ShellState): void {
       }),
     );
   }
-  tip.children[1]!.textContent = `Hold ${s.modifier} and circle anything to change it`;
+  tip.children[1]!.textContent = `Hold ${s.modifier} and drag a box around anything to change it`;
 }
 
 function render(full = false): void {

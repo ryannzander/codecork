@@ -13,7 +13,7 @@ const CSS_TEXT = `
 .catch { position: fixed; inset: 0; pointer-events: none; }
 .catch.armed { pointer-events: auto; cursor: crosshair; }
 svg { position: fixed; inset: 0; width: 100%; height: 100%; overflow: visible; }
-path { fill: ${ACCENT}1c; stroke: ${ACCENT}; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round;
+path { fill: ${ACCENT}1c; stroke: ${ACCENT}; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round;
   transition: opacity .25s; }
 path.fade { opacity: 0; }
 .popup { position: fixed; width: 320px; box-sizing: border-box; pointer-events: auto; background: #1c1c1c; color: #e4e4e4;

@@ -20,6 +20,20 @@ export function bounds(points: Point[]): Rect {
   return { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
 }
 
+/** The four corners of the box dragged out between two points, clockwise from the top left. */
+export function rectPath(a: Point, b: Point): Point[] {
+  const x1 = Math.min(a.x, b.x);
+  const y1 = Math.min(a.y, b.y);
+  const x2 = Math.max(a.x, b.x);
+  const y2 = Math.max(a.y, b.y);
+  return [
+    { x: x1, y: y1 },
+    { x: x2, y: y1 },
+    { x: x2, y: y2 },
+    { x: x1, y: y2 },
+  ];
+}
+
 export function pathLength(points: Point[]): number {
   let total = 0;
   for (let i = 1; i < points.length; i++) {
@@ -67,9 +81,9 @@ export interface Candidate<T> {
   parent: number;
 }
 
-/** A drag shorter than this is a click on one element, not a lasso. */
+/** A drag shorter than this is a click on one element, not a selection box. */
 export const CLICK_SLOP = 10;
-/** An element counts as circled when this much of it is inside the lasso. */
+/** An element counts as selected when this much of it is inside the box. */
 export const INSIDE = 0.7;
 
 /**

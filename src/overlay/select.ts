@@ -1,4 +1,4 @@
-/** Turns a lasso path into the element(s) the user meant. */
+/** Turns a dragged selection box (or a click) into the element(s) the user meant. */
 import type { ElementInfo } from "../core/protocol";
 import { CLICK_SLOP, circled, centroid, pathLength, type Candidate, type Point } from "./geometry";
 
@@ -29,7 +29,7 @@ export function select(path: Point[], isOverlay: (el: Element) => boolean): Sele
   const candidates = collect(isOverlay);
   const hits = circled(candidates, path);
   if (hits.length === 0) {
-    // Circled part of something bigger: take what sits under the middle of the lasso.
+    // Boxed part of something bigger: take what sits under the middle of the box.
     const el = at(centroid(path));
     return el ? { target: el, parts: [] } : null;
   }

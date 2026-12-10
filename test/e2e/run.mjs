@@ -1,6 +1,6 @@
 /**
  * End-to-end check of the real loop, with the real Claude Code CLI:
- * next dev (stamped) -> proxy + overlay -> lasso in Chromium -> Claude -> edit on disk -> Fast Refresh.
+ * next dev (stamped) -> proxy + overlay -> box select in Chromium -> Claude -> edit on disk -> Fast Refresh.
  *
  *   npm run build && npm run test:e2e            (Turbopack)
  *   npm run test:e2e -- --webpack
@@ -53,18 +53,16 @@ function start(cmd, args, opts, ready) {
   });
 }
 
-async function lasso(page, box, pad = 22) {
-  const cx = box.x + box.width / 2;
-  const cy = box.y + box.height / 2;
-  const rx = box.width / 2 + pad;
-  const ry = box.height / 2 + pad;
+/** Drags a selection box around `box`, corner to corner, with the modifier held. */
+async function lasso(page, box, pad = 6) {
+  const x1 = box.x - pad;
+  const y1 = box.y - pad;
+  const x2 = box.x + box.width + pad;
+  const y2 = box.y + box.height + pad;
   await page.keyboard.down("Alt");
-  await page.mouse.move(cx + rx, cy);
+  await page.mouse.move(x1, y1);
   await page.mouse.down();
-  for (let i = 1; i <= 36; i++) {
-    const a = (i / 36) * Math.PI * 2;
-    await page.mouse.move(cx + rx * Math.cos(a), cy + ry * Math.sin(a));
-  }
+  for (let i = 1; i <= 12; i++) await page.mouse.move(x1 + ((x2 - x1) * i) / 12, y1 + ((y2 - y1) * i) / 12);
   await page.mouse.up();
   await page.keyboard.up("Alt");
 }
@@ -132,7 +130,7 @@ async function main() {
 
   // 3. Quick tweak that must land on the usage site, not the shared component.
   {
-    await lasso(page, await page.getByRole("button", { name: "Get started" }).boundingBox(), 14);
+    await lasso(page, await page.getByRole("button", { name: "Get started" }).boundingBox());
     await page.keyboard.type("change the text to Start now");
     await page.keyboard.press("Enter");
     t0 = Date.now();
@@ -142,10 +140,10 @@ async function main() {
 
   // 4. Two quick tasks in flight at once.
   {
-    await lasso(page, await page.locator("li").nth(0).locator("h2").boundingBox(), 10);
+    await lasso(page, await page.locator("li").nth(0).locator("h2").boundingBox());
     await page.keyboard.type("make this text uppercase");
     await page.keyboard.press("Enter");
-    await lasso(page, await page.locator("p").first().boundingBox(), 10);
+    await lasso(page, await page.locator("p").first().boundingBox());
     await page.keyboard.type("make it italic");
     await page.keyboard.press("Enter");
     t0 = Date.now();
@@ -157,7 +155,7 @@ async function main() {
 
   // 5. Full task through the MCP editor tools.
   {
-    await lasso(page, await page.locator("main > div").first().boundingBox(), 12);
+    await lasso(page, await page.locator("main > div").first().boundingBox());
     await page.keyboard.type("add a third button after these that says Pricing, ghost variant");
     await page.keyboard.press("Control+Enter");
     t0 = Date.now();

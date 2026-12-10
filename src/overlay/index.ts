@@ -1,10 +1,10 @@
 /**
- * Injected into every previewed page by the proxy. Hold the modifier, circle
- * something, type the change, Enter. Idle cost is a few passive listeners.
+ * Injected into every previewed page by the proxy. Hold the modifier, drag a
+ * box around something, type the change, Enter. Idle cost is a few passive listeners.
  */
 import { domToJpeg } from "modern-screenshot";
 import { WS_PATH, type Crop, type ElementInfo, type HostMessage, type Modifier, type OverlayMessage } from "../core/protocol";
-import { bounds, type Point } from "./geometry";
+import { bounds, CLICK_SLOP, rectPath, type Point } from "./geometry";
 import { ancestorStamps, describe, refind, select } from "./select";
 import { OverlayUi } from "./ui";
 
@@ -26,7 +26,8 @@ function main(): void {
   let modifier: Modifier = "alt";
   let quickCrop = false;
   let drawing = false;
-  let points: Point[] = [];
+  let start: Point = { x: 0, y: 0 };
+  let end: Point = start;
   let swallowClick = false;
   const tracked = new Map<string, { el: Element; info: ElementInfo }>();
 
@@ -92,10 +93,12 @@ function main(): void {
     }
   };
 
-  // ---- lasso --------------------------------------------------------------
+  // ---- selection box -------------------------------------------------------
 
   const held = (e: MouseEvent | KeyboardEvent): boolean =>
     modifier === "alt" ? e.altKey : modifier === "ctrl" ? e.ctrlKey : modifier === "meta" ? e.metaKey : e.shiftKey;
+
+  const dragged = (): boolean => Math.hypot(end.x - start.x, end.y - start.y) >= CLICK_SLOP;
 
   const stop = (e: Event): void => {
     e.preventDefault();
@@ -108,9 +111,9 @@ function main(): void {
       if (e.button !== 0 || !held(e) || ui.popupOpen) return;
       stop(e);
       drawing = true;
-      points = [{ x: e.clientX, y: e.clientY }];
+      start = end = { x: e.clientX, y: e.clientY };
       ui.arm(true);
-      ui.drawPath(points, false);
+      ui.drawPath([], false);
     },
     true,
   );
@@ -124,10 +127,9 @@ function main(): void {
         return;
       }
       stop(e);
-      const last = points[points.length - 1]!;
-      if (Math.hypot(e.clientX - last.x, e.clientY - last.y) < 3) return;
-      points.push({ x: e.clientX, y: e.clientY });
-      ui.drawPath(points, false);
+      end = { x: e.clientX, y: e.clientY };
+      // Nothing is drawn until the drag is clearly a box and not a click.
+      ui.drawPath(dragged() ? rectPath(start, end) : [], true);
     },
     true,
   );
@@ -141,12 +143,13 @@ function main(): void {
       swallowClick = true;
       setTimeout(() => (swallowClick = false), 0);
       ui.arm(false);
-      void released(points);
+      end = { x: e.clientX, y: e.clientY };
+      void released(dragged() ? rectPath(start, end) : [start]);
     },
     true,
   );
 
-  // The page must not see any part of a lasso gesture.
+  // The page must not see any part of a selection gesture.
   for (const type of ["mousedown", "mouseup", "click", "dblclick", "contextmenu", "dragstart", "selectstart"] as const) {
     window.addEventListener(
       type,

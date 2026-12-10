@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bounds, circled, coverage, pathLength, placePopup, pointInPolygon, type Candidate, type Point } from "../../src/overlay/geometry";
+import { bounds, circled, coverage, pathLength, placePopup, pointInPolygon, rectPath, type Candidate, type Point } from "../../src/overlay/geometry";
 
 const ellipse = (cx: number, cy: number, rx: number, ry: number, n = 40): Point[] =>
   Array.from({ length: n }, (_, i) => ({ x: cx + rx * Math.cos((i / n) * 2 * Math.PI), y: cy + ry * Math.sin((i / n) * 2 * Math.PI) }));
@@ -35,6 +35,19 @@ describe("circled", () => {
     { item: "b", rect: { x: 240, y: 100, w: 160, h: 40 }, parent: 1 },
     { item: "card", rect: { x: 100, y: 300, w: 300, h: 200 }, parent: 0 },
   ];
+
+  it("works with a dragged box, whichever corner the drag starts from", () => {
+    expect(rectPath({ x: 230, y: 150 }, { x: 90, y: 90 })).toEqual([
+      { x: 90, y: 90 },
+      { x: 230, y: 90 },
+      { x: 230, y: 150 },
+      { x: 90, y: 150 },
+    ]);
+    expect(circled(tree, rectPath({ x: 230, y: 150 }, { x: 90, y: 90 }))).toEqual(["a"]);
+    expect(circled(tree, rectPath({ x: 90, y: 90 }, { x: 410, y: 150 }))).toEqual(["row"]);
+    // A box over a corner of the card selects nothing by itself.
+    expect(circled(tree, rectPath({ x: 150, y: 350 }, { x: 220, y: 400 }))).toEqual([]);
+  });
 
   it("picks the one element inside the loop", () => {
     expect(circled(tree, ellipse(160, 120, 80, 40))).toEqual(["a"]);

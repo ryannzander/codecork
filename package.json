@@ -1,7 +1,7 @@
 {
   "name": "codecork",
   "displayName": "CodeCork",
-  "description": "Describe an app, watch Claude build it in a live preview, and circle anything to change it.",
+  "description": "Describe an app, watch Claude build it in a live preview, and select anything to change it.",
   "version": "0.1.0",
   "publisher": "ryannzander",
   "private": true,
@@ -129,7 +129,7 @@
             "shift"
           ],
           "default": "alt",
-          "description": "Key to hold while circling something in the preview. Alt is Option on macOS."
+          "description": "Key to hold while dragging a selection box in the preview. Alt is Option on macOS."
         },
         "codecork.models.quick": {
           "type": "string",
@@ -149,7 +149,7 @@
         "codecork.quick.screenshot": {
           "type": "boolean",
           "default": false,
-          "description": "Attach a screenshot of the circled element to quick tweaks. More context, slower."
+          "description": "Attach a screenshot of the selected element to quick tweaks. More context, slower."
         },
         "codecork.stamping.enabled": {
           "type": "boolean",

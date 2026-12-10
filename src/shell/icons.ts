@@ -20,7 +20,7 @@ export const icons = {
   pencil: svg(`<path d="m3.25 12.75.5-2.6 6.9-6.9a1.1 1.1 0 0 1 1.55 0l.55.55a1.1 1.1 0 0 1 0 1.55l-6.9 6.9-2.6.5Z"/>`),
   eye: svg(`<path d="M1.75 8S4 3.75 8 3.75 14.25 8 14.25 8 12 12.25 8 12.25 1.75 8 1.75 8Z"/><circle cx="8" cy="8" r="1.75"/>`),
   diff: svg(`<path d="M5 3v6.5M5 13v-.01M11 13V6.5M11 3v.01"/><circle cx="5" cy="11.25" r="1.5"/><circle cx="11" cy="4.75" r="1.5"/>`),
-  lasso: svg(`<ellipse cx="8" cy="7" rx="5.25" ry="3.75" stroke-dasharray="2.2 2.2"/><path d="M5.5 10.25c-.6 1.4-.2 2.6 1 3.25"/>`),
+  lasso: svg(`<rect x="2.75" y="3.25" width="10.5" height="9.5" rx="1.5" stroke-dasharray="2.4 2.2"/>`),
   chevron: svg(`<path d="m4.5 6.25 3.5 3.5 3.5-3.5"/>`),
   check: svg(`<path d="m3.5 8.5 3 3 6-7"/>`),
   undo: svg(`<path d="M5.75 3.5 3 6.25 5.75 9"/><path d="M3.25 6.25h6a3.25 3.25 0 0 1 0 6.5H7"/>`),
