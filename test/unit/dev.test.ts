@@ -175,7 +175,8 @@ describe("DevServer", () => {
     expect(await (await fetch(t.dev.url)).text()).toContain("dev");
     const calls = t.npm();
     expect(calls[0]).toMatch(/^install /);
-    expect(calls[1]).toBe(`run dev PORT=${new URL(t.dev.url).port} NODE_OPTIONS=`);
+    expect(calls[1]).toMatch(new RegExp(`^run dev PORT=${new URL(t.dev.url).port} `));
+    expect(calls[1]).not.toContain("--require");
     expect(t.logs.join("")).toContain("added 1 package");
     expect(t.logs.join("")).toContain("Local:");
     // Asking again while it is up does nothing.
@@ -184,11 +185,14 @@ describe("DevServer", () => {
   });
 
   it("skips the install when dependencies are there, and passes the stamping hook along", async () => {
-    const t = make({ "node_modules/next/package.json": "{}" }, { preload: "/opt/code cork/stamp/preload.cjs" });
+    // A folder with a space in its name: the hook's path has to survive NODE_OPTIONS.
+    const hook = path.join(tmp("codecork stamp-"), "preload.cjs");
+    fs.writeFileSync(hook, "process.env.STAMP_LOADED = '1';\n");
+    const t = make({ "node_modules/next/package.json": "{}" }, { preload: hook });
     await t.dev.start();
     expect(t.states.map((s) => s[0])).toEqual(["starting", "ready"]);
     expect(t.npm()).toHaveLength(1);
-    expect(t.npm()[0]).toContain('NODE_OPTIONS=--require "/opt/code cork/stamp/preload.cjs"');
+    expect(t.npm()[0]).toContain(`--require "${hook}"`);
   });
 
   it("starts once when asked twice at the same moment", async () => {

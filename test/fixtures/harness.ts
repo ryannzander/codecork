@@ -71,12 +71,19 @@ export function script(steps: unknown[]): string {
   return `FAKE:script ${JSON.stringify(steps)}`;
 }
 
+/** True while the process is still running. One that has exited but has not been collected by its parent yet counts as gone. */
 export function alive(pid: number): boolean {
   try {
     process.kill(pid, 0);
-    return true;
   } catch {
     return false;
+  }
+  try {
+    // Linux: the field after the command name is the state, and Z is a process that has already exited.
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+    return stat.slice(stat.lastIndexOf(")") + 2, stat.lastIndexOf(")") + 3) !== "Z";
+  } catch {
+    return true;
   }
 }
 

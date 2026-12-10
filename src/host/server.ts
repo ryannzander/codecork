@@ -159,12 +159,13 @@ export class Server {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark light">
 <title>CodeCork</title>
-<style>${css ? css.body.toString("utf8") : ""}</style>
+${this.preloads()}<style>${css ? css.body.toString("utf8") : ""}</style>
+<script>window.__BOOT__=${data}</script>
+<script type="module" src="/shell/main.js" blocking="render"></script>
+<script>if(document.documentElement.dataset.theme==="system")document.documentElement.dataset.theme=matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light"</script>
 </head>
 <body>
 <div id="app"></div>
-<script>window.__BOOT__=${data}</script>
-<script type="module" src="/shell/main.js"></script>
 </body>
 </html>`;
     res.writeHead(200, {
@@ -175,6 +176,15 @@ export class Server {
       "x-content-type-options": "nosniff",
     });
     res.end(html);
+  }
+
+  /** Fetch hints for the window's script and the chunks it imports at once, so they download while the page is parsed. */
+  private preloads(): string {
+    const main = this.read("main.js");
+    if (!main) return "";
+    const chunks = new Set<string>();
+    for (const m of main.body.toString("utf8").matchAll(/from\s*"\.\/(chunks\/[\w.-]+\.js)"/g)) chunks.add(m[1]!);
+    return ["main.js", ...chunks].map((f) => `<link rel="modulepreload" href="/shell/${f}">\n`).join("");
   }
 
   private read(rel: string): { body: Buffer; type: string } | null {

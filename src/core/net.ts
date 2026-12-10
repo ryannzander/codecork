@@ -11,7 +11,8 @@ export function listening(url: string, timeout = 400): Promise<boolean> {
       resolve(false);
       return;
     }
-    const socket = net.connect({ host: target.hostname, port: Number(target.port || 80) });
+    // URL keeps the brackets around an IPv6 address; a socket wants it without them.
+    const socket = net.connect({ host: target.hostname.replace(/^\[|\]$/g, ""), port: Number(target.port || 80) });
     const done = (ok: boolean): void => {
       socket.destroy();
       resolve(ok);

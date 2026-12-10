@@ -112,6 +112,8 @@ export class DevServer extends EventEmitter<Events> {
     }
     log(`dev: ${pm} run dev on ${this.url}`);
     let exited: number | null | undefined;
+    // What an earlier run (or the install) printed says nothing about where this one listens.
+    this.tail = "";
     const child = this.spawn(pm === "npm" ? "npm run dev" : `${pm} dev`, env);
     this.child = child;
     child.once("exit", (code) => {
