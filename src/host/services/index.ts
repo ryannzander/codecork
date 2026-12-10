@@ -7,6 +7,7 @@ import { prService } from "./pr";
 import { scheduleService } from "./schedule";
 import { runService } from "./run";
 import { termService } from "./term";
+import { worktreesService } from "./worktrees";
 
 export function registerServices(app: App): void {
   app.register("files", filesService(app));
@@ -16,4 +17,5 @@ export function registerServices(app: App): void {
   app.register("pr", prService(app));
   app.register("schedule", scheduleService(app));
   app.register("run", runService(app));
+  app.register("worktrees", worktreesService(app));
 }

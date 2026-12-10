@@ -23,6 +23,7 @@ import { openSettings } from "./settings";
 import { changed, getChat, state } from "./store";
 import { createTitlebar } from "./titlebar";
 import { dock, loadLayout, registerWindowCommands } from "./workspace";
+import { registerWorktrees } from "./worktrees";
 
 const t0 = performance.now();
 
@@ -130,6 +131,7 @@ registerFilesView();
 registerChangesView();
 registerPullRequests();
 registerCloud();
+registerWorktrees();
 
 // ---- the page ---------------------------------------------------------------------
 

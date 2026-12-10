@@ -7,6 +7,7 @@ import type { Chat, ChatEvent } from "../core/chat";
 import type { Effort, ModelInfo, Permission } from "../core/models";
 import type { RunChoice, RunConfig, RunInfo } from "../host/run";
 import type { AppSettings } from "../host/settings";
+import type { WorktreesState } from "../host/services/worktrees";
 
 export type { AppSettings, RunChoice, RunConfig, RunInfo };
 
@@ -51,7 +52,7 @@ export interface AppState {
   /** Running as the desktop app (not in a browser tab). */
   desktop: boolean;
   /** The open project, or null on the home screen. */
-  project: { name: string; path: string; next: boolean } | null;
+  project: { name: string; path: string; next: boolean; /** Set when the open folder is a git worktree of the project at `parent`. */ worktree?: { parent: string; branch: string | null } } | null;
   projects: ProjectRef[];
   chats: ChatSummary[];
   /** The chat that selections in the preview go to. */
@@ -69,6 +70,8 @@ export interface AppState {
   /** Commands the user always allows in this project. */
   rules: string[];
   update?: UpdateState;
+  /** The open project's folders: its own checkout and its git worktrees, with the chats in each. */
+  worktrees?: WorktreesState;
 }
 
 export interface SendRequest {

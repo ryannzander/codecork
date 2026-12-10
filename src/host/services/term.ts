@@ -551,7 +551,8 @@ export function termService(app: App): Service {
       dirs.delete(current() ?? "");
       if (!dirs.size) return;
       const working = new Set(app.state().projects.filter((p) => p.running).map((p) => p.path));
-      for (const dir of dirs) if (!working.has(dir)) closeProject(dir);
+      // A session kept alive in the background (a worktree the user was just in) keeps its terminals too.
+      for (const dir of dirs) if (!working.has(dir) && !app.sessionAt(dir)) closeProject(dir);
     });
   });
   app.hooks.on("dispose", () => drop([...bySid.values()], true));

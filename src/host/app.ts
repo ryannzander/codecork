@@ -153,6 +153,10 @@ export class App {
   readonly hooks = new EventEmitter();
   /** Chats whose turns run somewhere else (a cloud session). Whoever sets this answers for them. */
   remote?: RemoteChats;
+  /** Set by the worktrees service: what the window shows of the open project's worktrees. */
+  worktreeState: (() => AppState["worktrees"]) | undefined;
+  /** Set by the worktrees service: true for an idle background session worth keeping (a worktree the user was just in). */
+  keepSession: ((dir: string) => boolean) | undefined;
 
   constructor(readonly opts: AppOptions) {
     this.log = opts.log ?? (() => undefined);
@@ -233,6 +237,22 @@ export class App {
     return this.current ? this.sessions.get(this.current) : undefined;
   }
 
+  /** The live session of any folder, open in the window or working in the background. */
+  sessionAt(dir: string): Session | undefined {
+    return this.sessions.get(dir);
+  }
+
+  /** Stops everything running for a folder that is not the open one (before its worktree is removed). */
+  async endSession(dir: string): Promise<void> {
+    if (dir !== this.current) await this.disposeSession(dir);
+  }
+
+  /** Where a folder's always-allowed commands are kept: a worktree shares its project's, so nothing is asked twice. */
+  private rulesHome(dir: string): string {
+    const parent = this.store.project(dir)?.worktree?.parent;
+    return parent && this.store.project(parent) ? parent : dir;
+  }
+
   // ---- state ------------------------------------------------------------------
 
   private modifierLabel(): string {
@@ -262,6 +282,9 @@ export class App {
     const root = this.current;
     const s = this.session();
     const chats = root ? this.store.chatsFor(root) : undefined;
+    const link = root ? this.store.project(root)?.worktree : undefined;
+    /** True for the project's own folder and for its worktrees. */
+    const within = (dir: string, project: string): boolean => samePath(dir, project) || samePath(this.store.project(dir)?.worktree?.parent ?? "", project);
     const running = (c: Chat): boolean => c.items.some((i) => i.kind === "agent" && i.state === "running");
     const waiting = (c: Chat): boolean => c.items.some((i) => i.kind === "agent" && i.state === "running" && i.blocks.some((b) => b.type === "ask" && b.state === "pending"));
     const queues: Record<string, Queued[]> = {};
@@ -270,15 +293,24 @@ export class App {
       version: this.opts.version,
       platform: process.platform === "darwin" ? "mac" : process.platform === "win32" ? "win" : "linux",
       desktop: !!this.opts.desktop,
-      project: root ? { name: path.basename(root), path: root, next: s?.next ?? !!findNextRoot(root) } : null,
+      project: root
+        ? {
+            // A worktree reads as its project and its branch, not as the name of the folder it happens to live in.
+            name: link ? `${path.basename(link.parent)} · ${link.branch ?? path.basename(root)}` : path.basename(root),
+            path: root,
+            next: s?.next ?? !!findNextRoot(root),
+            ...(link ? { worktree: { parent: link.parent, branch: link.branch ?? null } } : {}),
+          }
+        : null,
       projects: this.store
         .recents()
-        .filter((r) => fs.existsSync(r.path))
+        // A worktree is listed under its project, not as a project of its own.
+        .filter((r) => !r.worktree && fs.existsSync(r.path))
         .map((r) => ({
           name: path.basename(r.path),
           path: r.path,
-          current: !!root && samePath(r.path, root),
-          running: [...this.sessions.values()].some((x) => samePath(x.root, r.path) && x.tasks.busy > 0) || undefined,
+          current: !!root && within(root, r.path),
+          running: [...this.sessions.values()].some((x) => within(x.root, r.path) && x.tasks.busy > 0) || undefined,
         })),
       chats: chats
         ? chats
@@ -293,8 +325,9 @@ export class App {
       modifier: this.modifierLabel(),
       problem: this.problem,
       queues,
-      rules: root ? (this.store.project(root)?.rules ?? []) : [],
+      rules: root ? (this.store.project(this.rulesHome(root))?.rules ?? []) : [],
       update: this.update,
+      worktrees: this.worktreeState?.(),
     };
   }
 
@@ -514,7 +547,7 @@ export class App {
   /** Closes background projects that have nothing running. */
   private reap(): void {
     for (const s of this.sessions.values()) {
-      if (s.root !== this.current && s.tasks.busy === 0 && ![...s.queues.values()].some((q) => q.length)) void this.disposeSession(s.root);
+      if (s.root !== this.current && s.tasks.busy === 0 && ![...s.queues.values()].some((q) => q.length) && !this.keepSession?.(s.root)) void this.disposeSession(s.root);
     }
   }
 
@@ -630,7 +663,7 @@ export class App {
         config: this.configOf(chat, opts.plan),
         session: chat.session,
         transcript: history,
-        rules: this.store.project(s.root)?.rules ?? [],
+        rules: this.store.project(this.rulesHome(s.root))?.rules ?? [],
       })
       .catch((err: Error) => this.log(`chat failed: ${err.message}`));
   }
@@ -837,8 +870,9 @@ export class App {
             if (block?.type === "ask" && block.state === "pending") rule = block.rule;
           }
           if (rule) {
-            const rules = this.store.project(s.root)?.rules ?? [];
-            if (!rules.includes(rule)) this.store.patch(s.root, { rules: [...rules, rule].slice(-200) });
+            const home = this.rulesHome(s.root);
+            const rules = this.store.project(home)?.rules ?? [];
+            if (!rules.includes(rule)) this.store.patch(home, { rules: [...rules, rule].slice(-200) });
           }
         }
         s.tasks.answer(chat, ask, !!allow, rule);
@@ -925,7 +959,8 @@ export class App {
       closeProject: () => this.closeProject(),
       forgetProject: (target) => {
         if (typeof target !== "string") return;
-        if (this.current && samePath(this.current, target)) void this.closeProject();
+        // Removing a project while one of its worktrees is in front closes that too.
+        if (this.current && (samePath(this.current, target) || samePath(this.store.project(this.current)?.worktree?.parent ?? "", target))) void this.closeProject();
         this.store.forget(target);
         this.pushState();
       },
@@ -1024,7 +1059,7 @@ export class App {
         this.pushState();
       },
       removeRule: (rule) => {
-        const root = this.current;
+        const root = this.current && this.rulesHome(this.current);
         if (!root) return;
         this.store.patch(root, { rules: (this.store.project(root)?.rules ?? []).filter((r) => r !== rule) });
         this.pushState();

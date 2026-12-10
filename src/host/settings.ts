@@ -42,6 +42,8 @@ export interface AppSettings {
   launchAtLogin: boolean;
   /** Desktop app: closing the window leaves CodeCork running while scheduled tasks are switched on. */
   keepRunning: boolean;
+  /** Where git worktrees for parallel chats are made; empty means a folder inside the app's own data. */
+  worktreesFolder: string;
 }
 
 export function defaultSettings(): AppSettings {
@@ -66,6 +68,7 @@ export function defaultSettings(): AppSettings {
     shell: "",
     launchAtLogin: false,
     keepRunning: true,
+    worktreesFolder: "",
   };
 }
 
@@ -92,6 +95,7 @@ export function sanitize(raw: unknown, base: AppSettings = defaultSettings()): A
   str("fullModel", 80);
   str("projectsFolder");
   str("shell");
+  str("worktreesFolder");
   pick("effort", EFFORTS);
   pick("permission", PERMISSIONS);
   pick("modifier", MODIFIERS);

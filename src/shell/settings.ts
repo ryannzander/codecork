@@ -135,6 +135,7 @@ export function openSettings(): void {
     section(
       "Projects",
       row("New projects folder", "Where “Start from scratch” puts them.", text("projectsFolder")),
+      row("Worktrees folder", "Where “New chat in a worktree” puts them. Empty keeps them with CodeCork's own data, outside your projects.", text("worktreesFolder")),
     ),
     section(
       "Updates",

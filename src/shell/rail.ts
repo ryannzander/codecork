@@ -10,6 +10,7 @@ import { changed, dropChat, save, saved, state } from "./store";
 import { pickProject, startScratch } from "./home";
 import * as tree from "./layout/tree";
 import { dock, newChat, openChat } from "./workspace";
+import { worktreeButton, worktreeGroups } from "./worktrees";
 import { modelInfo } from "../core/models";
 
 export interface RailView {
@@ -265,8 +266,9 @@ export function createRail(): HTMLElement {
         "div",
         { class: "rail-chats" },
         h("button", { type: "button", class: "row new", onclick: () => (state.project ? void newChat() : startScratch()) }, h("i", { class: "ic", html: icons.compose }), h("span", { class: "name" }, "New chat"), h("kbd", {}, hint("chat.new"))),
-        h("div", { class: "section" }, h("span", {}, "Chats")),
-        chatList,
+        h("div", { class: "section" }, h("span", {}, "Chats"), worktreeButton()),
+        // The chat list itself, or the same list under its folder's heading when the project has worktrees.
+        worktreeGroups(chatList, openProject),
         h(
           "div",
           { class: "section" },

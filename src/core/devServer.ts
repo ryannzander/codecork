@@ -246,8 +246,14 @@ export class DevServer extends EventEmitter<Events> {
     if (!child) return;
     this.child = child;
     const startedAt = Date.now();
-    // A program that could not be started never exits; the wait below must still end.
-    child.once("error", () => (exited = 1));
+    // A folder that was deleted while this was starting cannot be started in: that is a failed start, not a crash of the app.
+    child.once("error", (err) => {
+      exited = 1;
+      if (this.child !== child) return;
+      this.child = undefined;
+      log(`dev: could not start: ${err.message}`);
+      this.set("failed", "The dev server could not be started. Its folder may be gone.");
+    });
     child.once("exit", (code) => {
       exited = code;
       // Whatever it left behind goes with it: a script that ends while its server runs on would never be stopped.
